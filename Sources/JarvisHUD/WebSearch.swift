@@ -22,6 +22,12 @@ enum WebSearch {
         }
         if lower.range(of: #"\b(sur|dans) (internet|le web)\b"#, options: .regularExpression) != nil { return t }
         guard autoEnabled else { return nil }
+        // Une question sur l'utilisateur lui-même ne part jamais sur internet (sa mémoire suffit,
+        // et ses informations personnelles restent sur le Mac).
+        if lower.range(of: #"\b(je|j'|mon|ma|mes|moi|me|m')\b"#, options: .regularExpression) != nil,
+           lower.range(of: #"\b(météo|meteo|pleuvoir|actualités?|actu|news|score|match|prix|bourse)\b"#, options: .regularExpression) == nil {
+            return nil
+        }
         // Questions d'actualité : la connaissance du modèle s'arrête à sa date d'entraînement.
         let fresh = #"\b(météo|meteo|temps qu'il fait|pleuvoir|actualités?|actu|news|aujourd'hui|ce soir|demain|cette semaine|en ce moment|récemment|recemment|dernières? nouvelles|prix (du|de la|des)|cours (du|de la|de l')|bourse|score|résultats? du match|qui a gagné|classement|sorti(e)? (le|en)|horaires?|ouvert|fermé)\b"#
         return lower.range(of: fresh, options: .regularExpression) != nil ? t : nil

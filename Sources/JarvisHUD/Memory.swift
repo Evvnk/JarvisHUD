@@ -45,7 +45,7 @@ struct Memory: Codable {
         f.dateFormat = "EEEE d MMMM yyyy, HH'h'mm"
         prompt += "\n\nNous sommes le \(f.string(from: Date()))."
         if !facts.isEmpty {
-            prompt += "\n\nCe que l'utilisateur t'a demandé de retenir à son sujet :\n"
+            prompt += "\n\nCe que tu sais de l'utilisateur (écrit à la première personne, « je » = l'utilisateur) :\n"
             prompt += facts.map { "- \($0)" }.joined(separator: "\n")
             prompt += "\nUtilise ces informations naturellement quand elles sont utiles."
         }
