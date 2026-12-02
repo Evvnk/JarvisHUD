@@ -3,4 +3,15 @@
 # même si le serveur MLX est arrêté, aucun basculement vers le cloud n'est possible.
 OPENJARVIS_HOME="${OPENJARVIS_HOME:-$HOME/.openjarvis}"
 unset NIM_API_KEY NVIDIA_API_KEY GEMINI_API_KEY GOOGLE_API_KEY GROQ_API_KEY OPENAI_API_KEY ANTHROPIC_API_KEY OPENROUTER_API_KEY MINIMAX_API_KEY ATLASCLOUD_API_KEY
+
+# Après un redémarrage, server.pid peut désigner un PID réattribué à un autre processus :
+# OpenJarvis croit alors qu'un serveur tourne déjà et refuse de démarrer. On efface ce
+# fichier périmé si le PID n'est pas un serveur OpenJarvis vivant.
+if [[ "${1:-}" == "serve" && -f "$OPENJARVIS_HOME/server.pid" ]]; then
+    pid="$(tr -dc '0-9' < "$OPENJARVIS_HOME/server.pid")"
+    if [[ -z "$pid" ]] || ! ps -p "$pid" -o command= 2>/dev/null | grep -q "jarvis"; then
+        rm -f "$OPENJARVIS_HOME/server.pid" "$OPENJARVIS_HOME/server.json"
+    fi
+fi
+
 exec "$OPENJARVIS_HOME/.venv/bin/jarvis" "$@"
