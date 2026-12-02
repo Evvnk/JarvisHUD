@@ -1,0 +1,330 @@
+import SwiftUI
+
+struct Entry: Identifiable {
+    enum Role { case user, jarvis }
+    let id = UUID()
+    let role: Role
+    var text: String
+    let date = Date()
+
+    var time: String {
+        let f = DateFormatter()
+        f.dateFormat = "HH:mm"
+        return f.string(from: date)
+    }
+}
+
+/// Le cerveau de l'interface : écoute → transcription → réponse → voix.
+@MainActor
+final class Assistant: ObservableObject {
+    @Published var state: AssistantState = .idle
+    @Published var level: Double = 0
+    @Published var subtitle = "Bonjour. Appuyez sur ⌥⌘J ou touchez le noyau pour me parler."
+    @Published var journal: [Entry] = []
+    @Published var lastLatency: Double?
+
+    private let recorder = AudioRecorder()
+    private let speaker = Speaker()
+    private var history: [ChatMessage] = [ChatMessage(role: "system", content: Config.persona)]
+    private var replyTask: Task<Void, Never>?
+
+    init() {
+        recorder.onLevel = { [weak self] v in self?.push(level: Double(v)) }
+        speaker.onLevel = { [weak self] v in self?.push(level: Double(v)) }
+        speaker.onStart = { [weak self] in
+            guard let self else { return }
+            if self.state == .thinking { self.state = .speaking }
+        }
+    }
+
+    private func push(level v: Double) {
+        level = level * 0.55 + v * 0.45
+    }
+
+    // MARK: - Actions
+
+    /// Raccourci clavier ou clic sur le noyau.
+    func toggleListening() {
+        switch state {
+        case .listening:
+            recorder.stop()
+        case .transcribing:
+            break
+        case .thinking, .speaking:
+            interrupt()
+            startListening()
+        default:
+            startListening()
+        }
+    }
+
+    func interrupt() {
+        replyTask?.cancel()
+        replyTask = nil
+        speaker.stop()
+        state = .idle
+        level = 0
+    }
+
+    // MARK: - Réveil (« Hey Jarvis », double claquement)
+
+    static let greetings = [
+        "Hey ! Comment ça va ? Qu'est-ce que je peux faire pour toi ?",
+        "Oui, je suis là. Dis-moi tout.",
+        "Salut ! Je t'écoute, qu'est-ce qu'il te faut ?",
+    ]
+    private var greetingFiles: [Int: URL] = [:]
+
+    /// Prépare les salutations avec la voix de Jarvis, pour qu'elles partent instantanément.
+    func prepareGreetings() {
+        let dir = Config.home.appendingPathComponent(".openjarvis/voix/salutations")
+        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        Task.detached { [weak self] in
+            // Attendre que le serveur de voix soit prêt (sinon la salutation aurait la mauvaise voix).
+            for _ in 0..<90 {
+                if await JarvisAPI.isUp(Config.voiceServer.appendingPathComponent("health")) { break }
+                try? await Task.sleep(nanoseconds: 2_000_000_000)
+            }
+            for (i, phrase) in Assistant.greetings.enumerated() {
+                guard let tmp = await Speaker.synthesize(phrase) else { continue }
+                let dest = dir.appendingPathComponent("salut-\(i).wav")
+                try? FileManager.default.removeItem(at: dest)
+                if (try? FileManager.default.moveItem(at: tmp, to: dest)) != nil {
+                    await MainActor.run { self?.greetingFiles[i] = dest }
+                }
+            }
+        }
+    }
+
+    /// Réveil : Jarvis salue, puis écoute.
+    func wakeUp() {
+        guard state == .idle || state.isFault else { return }
+        let i = Int.random(in: 0..<Assistant.greetings.count)
+        let phrase = Assistant.greetings[i]
+        state = .speaking
+        subtitle = phrase
+        journal.append(Entry(role: .jarvis, text: phrase))
+        Task {
+            if let url = greetingFiles[i] {
+                await speaker.playPrepared(url)
+            } else {
+                speaker.enqueue(phrase)        // salutations pas encore prêtes : synthèse à la volée
+                await speaker.waitUntilIdle()
+            }
+            guard state == .speaking else { return }
+            state = .idle
+            startListening(chime: false)
+        }
+    }
+
+    func startListening(chime: Bool = true) {
+        Task {
+            guard await AudioRecorder.requestPermission() else {
+                state = .error("micro")
+                subtitle = "Le micro est refusé. Autorisez Jarvis dans Réglages Système › Confidentialité et sécurité › Micro."
+                return
+            }
+            state = .listening
+            subtitle = "À l'écoute…"
+            // Petit signal sonore, puis on laisse le son s'éteindre avant de mesurer le bruit de fond.
+            if chime {
+                NSSound(named: "Tink")?.play()
+                try? await Task.sleep(nanoseconds: 250_000_000)
+            }
+            guard state == .listening else { return }
+            do {
+                try recorder.start { [weak self] url in
+                    Task { @MainActor in await self?.handleRecording(url) }
+                }
+            } catch {
+                state = .error("micro")
+                subtitle = "Micro indisponible : \(error.localizedDescription)"
+            }
+        }
+    }
+
+    private func handleRecording(_ url: URL?) async {
+        level = 0
+        guard let url else {
+            state = .idle
+            subtitle = "Je n'ai rien entendu."
+            Notifier.clear()
+            return
+        }
+        state = .transcribing
+        subtitle = "Transcription…"
+        do {
+            let text = try await JarvisAPI.transcribe(url)
+            guard !text.isEmpty else {
+                state = .idle
+                subtitle = "Je n'ai rien entendu."
+                Notifier.clear()
+                return
+            }
+            send(text)
+        } catch {
+            fail(error)
+        }
+    }
+
+    func send(_ raw: String) {
+        let text = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !text.isEmpty else { return }
+        replyTask?.cancel()
+        speaker.stop()
+        if handleModeCommand(text) { return }
+
+        journal.append(Entry(role: .user, text: text))
+        history.append(ChatMessage(role: "user", content: text))
+        if history.count > 13 { history.removeSubrange(1...(history.count - 13)) }  // garde le contexte court
+        subtitle = text
+        state = .thinking
+
+        journal.append(Entry(role: .jarvis, text: ""))
+        let index = journal.count - 1
+        let started = Date()
+        let messages = history
+
+        replyTask = Task {
+            var full = ""
+            var pending = ""
+            var first = true
+            do {
+                for try await chunk in source(messages) {
+                    if Task.isCancelled { return }
+                    if first { first = false; lastLatency = Date().timeIntervalSince(started) }
+                    full += chunk
+                    pending += chunk
+                    journal[index].text = full
+                    subtitle = full
+                    while let cut = Assistant.sentenceEnd(in: pending) {
+                        speaker.enqueue(String(pending[..<cut]))
+                        pending = String(pending[cut...])
+                    }
+                }
+                if Task.isCancelled { return }
+                if !pending.trimmingCharacters(in: .whitespaces).isEmpty { speaker.enqueue(pending) }
+                history.append(ChatMessage(role: "assistant", content: full))
+                await speaker.waitUntilIdle()
+                if !Task.isCancelled {
+                    state = .idle
+                    level = 0
+                    smile()
+                }
+            } catch {
+                if !Task.isCancelled { fail(error) }
+            }
+        }
+    }
+
+    // MARK: - Mode cloud (ChatGPT via Codex)
+
+    /// Faux = tout reste en local (par défaut). Vrai = ChatGPT répond via Codex.
+    @Published var cloud: Bool = UserDefaults.standard.bool(forKey: "cloudMode") {
+        didSet { UserDefaults.standard.set(cloud, forKey: "cloudMode") }
+    }
+
+    /// Commandes vocales traitées sur le Mac, sans passer par un modèle :
+    /// « passe en mode ChatGPT », « active le cloud », « repasse en local », « coupe ChatGPT »…
+    /// true = passer sur ChatGPT, false = repasser en local, nil = phrase ordinaire.
+    nonisolated static func modeIntent(_ text: String) -> Bool? {
+        let t = text.lowercased().folding(options: .diacriticInsensitive, locale: Locale(identifier: "fr_FR"))
+        func has(_ pattern: String) -> Bool { t.range(of: pattern, options: .regularExpression) != nil }
+        let wantsCloud = has(#"\b(passe|mets|met|active|bascule|utilise|branche).{0,25}(chat ?gpt|chat g p t|cloud|codex)"#)
+            || has(#"mode (chat ?gpt|cloud)"#) && !has("(coupe|desactive|quitte|sors)")
+        let wantsLocal = has(#"(repasse|reviens|retourne|passe|mets|bascule).{0,25}local"#)
+            || has(#"(coupe|desactive|quitte|sors|arrete).{0,25}(chat ?gpt|cloud|codex)"#)
+            || has(#"mode local"#)
+        guard wantsCloud != wantsLocal, t.count < 80 else { return nil }
+        return wantsCloud
+    }
+
+    private func handleModeCommand(_ text: String) -> Bool {
+        guard let wantsCloud = Assistant.modeIntent(text) else { return false }
+        journal.append(Entry(role: .user, text: text))
+        let reply: String
+        if wantsCloud {
+            guard CodexBridge.isAvailable else { return false }
+            cloud = true
+            reply = "C'est fait, je passe par ChatGPT maintenant. Tes questions partent chez OpenAI."
+        } else {
+            cloud = false
+            reply = "C'est noté, je repasse en local. Plus rien ne sort de ton Mac."
+        }
+        journal.append(Entry(role: .jarvis, text: reply))
+        subtitle = reply
+        state = .thinking
+        speaker.enqueue(reply)
+        Task {
+            await speaker.waitUntilIdle()
+            if state == .thinking || state == .speaking { state = .idle; level = 0; smile() }
+        }
+        return true
+    }
+
+    func toggleCloud() {
+        guard CodexBridge.isAvailable || cloud else {
+            subtitle = "Codex n'est pas installé : impossible de passer par ChatGPT."
+            return
+        }
+        cloud.toggle()
+        subtitle = cloud
+            ? "Mode ChatGPT activé : tes questions partent chez OpenAI via ton abonnement."
+            : "Retour en local : plus rien ne sort de ton Mac."
+    }
+
+    /// Source des réponses : modèle local en continu, ou ChatGPT d'un bloc.
+    private func source(_ messages: [ChatMessage]) -> AsyncThrowingStream<String, Error> {
+        guard cloud else { return JarvisAPI.streamChat(messages) }
+        return AsyncThrowingStream { continuation in
+            let task = Task {
+                do {
+                    continuation.yield(try await CodexBridge.ask(messages))
+                    continuation.finish()
+                } catch { continuation.finish(throwing: error) }
+            }
+            continuation.onTermination = { _ in task.cancel() }
+        }
+    }
+
+    // MARK: - Humeur (pour le visage de la notch)
+
+    /// Vrai pendant un court instant après une réponse : le visage sourit.
+    @Published var smiling = false
+
+    private func smile() {
+        smiling = true
+        Task {
+            try? await Task.sleep(nanoseconds: 1_800_000_000)
+            smiling = false
+        }
+    }
+
+    private func fail(_ error: Error) {
+        level = 0
+        if (error as? URLError)?.code == .cannotConnectToHost || (error as? URLError)?.code == .timedOut {
+            state = .offline
+            subtitle = "Je ne joins pas mon serveur local. Vérifiez que « jarvis serve » tourne sur le port 8765."
+        } else {
+            state = .error("api")
+            subtitle = error.localizedDescription
+        }
+        Notifier.status("Jarvis", subtitle)
+    }
+
+    /// Fin de phrase prononçable : ponctuation suivie d'un espace, ou retour à la ligne.
+    nonisolated static func sentenceEnd(in s: String) -> String.Index? {
+        var i = s.startIndex
+        var length = 0
+        while i < s.endIndex {
+            let c = s[i]
+            let next = s.index(after: i)
+            length += 1
+            if c == "\n", length > 2 { return next }
+            if ".!?…;:".contains(c), next < s.endIndex, s[next].isWhitespace, length >= 8 { return next }
+            if c == ",", next < s.endIndex, s[next].isWhitespace, length >= 90 { return next }
+            i = next
+        }
+        return nil
+    }
+}

@@ -1,0 +1,352 @@
+import AppKit
+import Carbon
+import Combine
+import SwiftUI
+import UserNotifications
+
+@main
+enum JarvisMain {
+    static func main() {
+        let args = CommandLine.arguments
+        if let i = args.firstIndex(of: "--icon"), i + 1 < args.count {
+            MainActor.assumeIsolated { Snapshot.icon(to: args[i + 1]) }
+            return
+        }
+        if args.contains("--test-commandes") {
+            for phrase in args.drop(while: { $0 != "--test-commandes" }).dropFirst() {
+                let r = Assistant.modeIntent(phrase)
+                print("\(r == nil ? "—      " : (r! ? "CLOUD  " : "LOCAL  ")) \(phrase)")
+            }
+            return
+        }
+        if let i = args.firstIndex(of: "--ask-cloud"), i + 1 < args.count {
+            Task {
+                let t = Date()
+                do {
+                    let r = try await CodexBridge.ask([ChatMessage(role: "user", content: args[i + 1])])
+                    print(String(format: "ChatGPT (%.1f s) : %@", Date().timeIntervalSince(t), r))
+                } catch { print("ÉCHEC : \(error.localizedDescription)") }
+                exit(0)
+            }
+            dispatchMain()
+        }
+        if let i = args.firstIndex(of: "--faces"), i + 1 < args.count {
+            MainActor.assumeIsolated { Snapshot.faces(to: args[i + 1]) }
+            return
+        }
+        if let i = args.firstIndex(of: "--snapshot"), i + 1 < args.count {
+            MainActor.assumeIsolated { Snapshot.render(to: args[i + 1], stateName: args.dropFirst(i + 2).first) }
+            return
+        }
+        if let i = args.firstIndex(of: "--selftest"), i + 1 < args.count {
+            Task { await SelfTest.run(wav: args[i + 1]); exit(0) }
+            dispatchMain()
+        }
+        let app = NSApplication.shared
+        let delegate = AppDelegate()
+        app.delegate = delegate
+        app.setActivationPolicy(.accessory)  // pas d'icône dans le Dock
+        app.run()
+    }
+}
+
+/// Fenêtre sans bordure, translucide, au-dessus des autres.
+final class HUDWindow: NSWindow {
+    init<V: View>(root: V) {
+        super.init(contentRect: NSRect(x: 0, y: 0, width: 980, height: 660),
+                   styleMask: [.borderless, .fullSizeContentView],
+                   backing: .buffered, defer: false)
+        isOpaque = false
+        backgroundColor = .clear
+        hasShadow = true
+        level = .floating
+        isMovableByWindowBackground = true
+        collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary]
+        let host = NSHostingView(rootView: root)
+        host.frame = NSRect(x: 0, y: 0, width: 980, height: 660)
+        contentView = host
+        center()
+    }
+
+    override var canBecomeKey: Bool { true }
+    override var canBecomeMain: Bool { true }
+}
+
+@MainActor
+final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCenterDelegate {
+    let assistant = Assistant()
+    let telemetry = Telemetry()
+    private var window: HUDWindow!
+    private var statusItem: NSStatusItem!
+    private var hotKey: HotKey?
+    private var cancellables = Set<AnyCancellable>()
+    private var appMenu: NSMenu?
+
+    func applicationDidFinishLaunching(_ notification: Notification) {
+        UNUserNotificationCenter.current().delegate = self
+        Notifier.setup()
+
+        window = HUDWindow(root: HUDView(assistant: assistant, telemetry: telemetry, onClose: { [weak self] in self?.hide() }))
+        setupStatusItem()
+        telemetry.start()
+
+        // ⌥⌘J : afficher Jarvis et parler
+        hotKey = HotKey(keyCode: UInt32(kVK_ANSI_J), modifiers: UInt32(optionKey | cmdKey)) {
+            DispatchQueue.main.async { MainActor.assumeIsolated { self.summon() } }
+        }
+        // Échap : masquer
+        NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
+            if event.keyCode == UInt16(kVK_Escape) { self?.hide(); return nil }
+            return event
+        }
+        assistant.$state.sink { [weak self] state in self?.updateIcon(state) }.store(in: &cancellables)
+
+        // Le petit visage dans la notch ; un clic dessus ouvre le HUD.
+        companion = NotchCompanion(assistant: assistant, menu: appMenu) { [weak self] in self?.summon() }
+        assistant.$cloud.sink { [weak self] on in self?.cloudItem?.state = on ? .on : .off }.store(in: &cancellables)
+        companion?.$alwaysVisible.sink { [weak self] on in self?.companionItem?.state = on ? .on : .off }.store(in: &cancellables)
+
+        // Réveil : « Hey Jarvis » ou double claquement → salutation puis écoute, dans la notch.
+        wake.onWake = { [weak self] _ in self?.assistant.wakeUp() }
+        assistant.prepareGreetings()
+        Task {
+            _ = await AudioRecorder.requestPermission()
+            _ = await WakeListener.requestPermissions()
+            self.startWake()
+            self.assistant.$state.dropFirst().removeDuplicates()
+                .sink { [weak self] s in self?.wakeFollow(s) }
+                .store(in: &self.cancellables)
+        }
+
+
+        if !CommandLine.arguments.contains("--hidden") { show() }
+    }
+
+    /// Ouvrir Jarvis depuis le Finder ou Spotlight alors qu'il tourne déjà : afficher le HUD.
+    func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
+        show()
+        return true
+    }
+
+    /// Raccourci, « Hey Jarvis » ou claquements : tout se passe dans la notch, sans ouvrir le HUD.
+    func summon() {
+        assistant.toggleListening()
+    }
+
+    func show() {
+        NSApp.activate(ignoringOtherApps: true)
+        window.alphaValue = 0
+        window.makeKeyAndOrderFront(nil)
+        NSAnimationContext.runAnimationGroup { ctx in
+            ctx.duration = 0.25
+            window.animator().alphaValue = 1
+        }
+    }
+
+    func hide() {
+        NSAnimationContext.runAnimationGroup({ ctx in
+            ctx.duration = 0.18
+            window.animator().alphaValue = 0
+        }, completionHandler: {
+            MainActor.assumeIsolated { self.window.orderOut(nil) }
+        })
+    }
+
+    private func setupStatusItem() {
+        // Position mémorisée par macOS (en points depuis le bord droit) : près de l'horloge,
+        // loin de la notch où les icônes en trop sont masquées.
+        let key = "NSStatusItem Preferred Position JarvisStatus"
+        if UserDefaults.standard.object(forKey: key) == nil { UserDefaults.standard.set(230, forKey: key) }
+        statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
+        statusItem.autosaveName = "JarvisStatus"
+        statusItem.isVisible = true
+        updateIcon(.idle)
+        let menu = NSMenu()
+        menu.addItem(withTitle: "Afficher le HUD de Jarvis", action: #selector(menuShow), keyEquivalent: "").target = self
+        menu.addItem(withTitle: "Parler (⌥⌘J)", action: #selector(menuTalk), keyEquivalent: "").target = self
+        menu.addItem(.separator())
+        cloudItem = menu.addItem(withTitle: "Répondre avec ChatGPT (cloud)", action: #selector(menuCloud), keyEquivalent: "")
+        cloudItem?.target = self
+        companionItem = menu.addItem(withTitle: "Visage toujours visible dans la notch", action: #selector(menuCompanion), keyEquivalent: "")
+        companionItem?.target = self
+        menu.addItem(.separator())
+        voiceWakeItem = menu.addItem(withTitle: "Réveil par « Hey Jarvis »", action: #selector(menuVoiceWake), keyEquivalent: "")
+        voiceWakeItem?.target = self
+        snapWakeItem = menu.addItem(withTitle: "Réveil par double claquement de doigts", action: #selector(menuSnapWake), keyEquivalent: "")
+        snapWakeItem?.target = self
+        menu.addItem(.separator())
+        menu.addItem(withTitle: "Quitter Jarvis", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
+        statusItem.menu = menu
+        appMenu = menu
+    }
+
+    private func updateIcon(_ state: AssistantState) {
+        let symbol: String
+        switch state {
+        case .listening: symbol = "waveform.circle.fill"
+        case .thinking, .transcribing: symbol = "circle.dotted.circle"
+        case .speaking: symbol = "speaker.wave.2.circle.fill"
+        case .offline, .error: symbol = "exclamationmark.circle"
+        default: symbol = "circle.circle"
+        }
+        statusItem?.button?.image = NSImage(systemSymbolName: symbol, accessibilityDescription: "Jarvis")
+    }
+
+    private var companion: NotchCompanion?
+    private let wake = WakeListener()
+    private var voiceWakeItem: NSMenuItem?
+    private var snapWakeItem: NSMenuItem?
+    private var resumeWake: DispatchWorkItem?
+    private var cloudItem: NSMenuItem?
+    private var companionItem: NSMenuItem?
+
+    @objc private func menuCloud() { assistant.toggleCloud() }
+    @objc private func menuCompanion() { companion?.alwaysVisible.toggle() }
+
+    @objc private func menuShow() { show() }
+
+    @objc private func menuVoiceWake() { setWake(voice: !UserDefaults.standard.bool(forKey: "wakeVoiceOff") ? false : true, snap: nil) }
+    @objc private func menuSnapWake() { setWake(voice: nil, snap: UserDefaults.standard.bool(forKey: "wakeSnapOff")) }
+
+    /// Active ou coupe un mode de réveil, puis relance l'écoute de fond.
+    private func setWake(voice: Bool?, snap: Bool?) {
+        if let voice { UserDefaults.standard.set(!voice, forKey: "wakeVoiceOff") }
+        if let snap { UserDefaults.standard.set(!snap, forKey: "wakeSnapOff") }
+        wake.stop()
+        startWake()
+    }
+
+    private func startWake() {
+        let voiceOn = !UserDefaults.standard.bool(forKey: "wakeVoiceOff")
+        let snapOn = !UserDefaults.standard.bool(forKey: "wakeSnapOff")
+        wake.useVoice = voiceOn
+        wake.useSnap = snapOn
+        voiceWakeItem?.state = voiceOn ? .on : .off
+        snapWakeItem?.state = snapOn ? .on : .off
+        guard assistant.state == .idle else { return }
+        wake.start()
+        if voiceOn, let problem = wake.voiceProblem {
+            voiceWakeItem?.title = "Réveil par « Hey Jarvis » (indisponible)"
+            voiceWakeItem?.toolTip = problem
+            print("Réveil vocal indisponible : \(problem)")
+        }
+    }
+
+    /// Le micro de fond se met en pause pendant que Jarvis écoute ou parle
+    /// (il ne doit pas s'entendre dire « Jarvis »), puis reprend.
+    private func wakeFollow(_ state: AssistantState) {
+        resumeWake?.cancel()
+        if state == .idle || state.isFault {
+            let item = DispatchWorkItem { [weak self] in self?.startWake() }
+            resumeWake = item
+            DispatchQueue.main.asyncAfter(deadline: .now() + 1.2, execute: item)
+        } else {
+            wake.stop()
+        }
+    }
+    @objc private func menuTalk() { summon() }
+
+    nonisolated func userNotificationCenter(_ center: UNUserNotificationCenter,
+                                            willPresent notification: UNNotification) async -> UNNotificationPresentationOptions {
+        [.banner, .list]
+    }
+}
+
+// MARK: - Outils de vérification
+
+/// `Jarvis --snapshot fichier.png [état]` : capture du HUD sans fenêtre ni permission.
+@MainActor
+enum Snapshot {
+    static func render(to path: String, stateName: String?) {
+        let assistant = Assistant()
+        let states: [String: AssistantState] = ["idle": .idle, "listening": .listening, "thinking": .thinking,
+                                                 "speaking": .speaking, "offline": .offline]
+        assistant.state = states[stateName ?? "speaking"] ?? .speaking
+        assistant.level = assistant.state == .idle ? 0.05 : 0.6
+        assistant.lastLatency = 0.43
+        assistant.journal = [
+            Entry(role: .user, text: "Quel temps fera-t-il demain matin ?"),
+            Entry(role: .jarvis, text: "Je n'ai pas encore accès à la météo, je le crains. Souhaitez-vous que je vous aide à brancher une source locale ?"),
+            Entry(role: .user, text: "Rappelle-moi ce qu'est une liste chaînée."),
+        ]
+        assistant.subtitle = "Une liste chaînée est une suite d'éléments où chacun pointe vers le suivant, ce qui rend les insertions très rapides."
+        let telemetry = Telemetry()
+        telemetry.cpu = 0.27
+        telemetry.cpuHistory = (0..<48).map { (i: Int) -> Double in
+            let x = Double(i)
+            let wave: Double = 0.12 * sin(x / 4)
+            return 0.15 + wave + Double(i % 5) * 0.02
+        }
+        telemetry.memUsedGB = 11.4
+        telemetry.mlxOnline = true
+        telemetry.apiOnline = true
+
+        save(HUDView(assistant: assistant, telemetry: telemetry, snapshot: true), scale: 2, to: path)
+    }
+
+    /// Planche des expressions du visage de la notch.
+    static func faces(to path: String) {
+        let assistant = Assistant()
+        assistant.subtitle = "La capitale de l'Italie, c'est Rome."
+        let companion = NotchCompanion.preview(assistant: assistant)
+        let cases: [(AssistantState, Bool, Double)] = [
+            (.idle, false, 1.0), (.listening, false, 2.0), (.thinking, false, 3.0),
+            (.speaking, false, 4.0), (.idle, true, 5.0), (.offline, false, 6.0),
+        ]
+        let sheet = VStack(spacing: 14) {
+            ForEach(Array(cases.enumerated()), id: \.offset) { _, c in
+                CompanionView(assistant: assistant, companion: companion, frozen: (c.0, c.1, c.2))
+            }
+        }
+        .padding(24)
+        .background(Color(white: 0.16))
+        save(sheet, scale: 2, to: path)
+    }
+
+    /// Icône 1024 px : le noyau dans un carré arrondi.
+    static func icon(to path: String) {
+        save(JarvisIcon().frame(width: 1024, height: 1024), scale: 1, to: path)
+    }
+
+    private static func save<V: View>(_ view: V, scale: CGFloat, to path: String) {
+        let renderer = ImageRenderer(content: view)
+        renderer.scale = scale
+        renderer.isOpaque = false
+        guard let image = renderer.nsImage, let tiff = image.tiffRepresentation,
+              let rep = NSBitmapImageRep(data: tiff),
+              let png = rep.representation(using: .png, properties: [:]) else {
+            print("Échec du rendu"); return
+        }
+        try? png.write(to: URL(fileURLWithPath: path))
+        print("Capture : \(path)")
+    }
+}
+
+/// `Jarvis --selftest voix.wav` : transcription → réponse → voix, avec les temps.
+enum SelfTest {
+    static func run(wav: String) async {
+        do {
+            var t = Date()
+            let text = try await JarvisAPI.transcribe(URL(fileURLWithPath: wav))
+            print(String(format: "1. Transcription (%.2f s) : %@", Date().timeIntervalSince(t), text))
+
+            t = Date()
+            var reply = ""
+            var firstChunk: Double?
+            let messages = [ChatMessage(role: "system", content: Config.persona), ChatMessage(role: "user", content: text)]
+            for try await chunk in JarvisAPI.streamChat(messages) {
+                if firstChunk == nil { firstChunk = Date().timeIntervalSince(t) }
+                reply += chunk
+            }
+            print(String(format: "2. Réponse (premier mot %.2f s, total %.2f s) : %@",
+                         firstChunk ?? 0, Date().timeIntervalSince(t), reply))
+
+            t = Date()
+            let first = Assistant.sentenceEnd(in: reply + " ").map { String((reply + " ")[..<$0]) } ?? reply
+            let url = await Speaker.synthesize(Speaker.clean(first))
+            print(String(format: "3. Voix (%.2f s) : %@", Date().timeIntervalSince(t), url?.path ?? "ÉCHEC"))
+        } catch {
+            print("ÉCHEC : \(error.localizedDescription)")
+        }
+    }
+}
