@@ -1,4 +1,6 @@
 import AppKit
+import AVFoundation
+import Speech
 import Carbon
 import Combine
 import SwiftUI
@@ -38,6 +40,29 @@ enum JarvisMain {
                 exit(0)
             }
             dispatchMain()
+        }
+        if args.contains("--test-claquements") {
+            // Rejoue des enregistrements dans le vrai détecteur de claquements de l'app.
+            for path in args.drop(while: { $0 != "--test-claquements" }).dropFirst() {
+                guard let file = try? AVAudioFile(forReading: URL(fileURLWithPath: path)),
+                      let buf = AVAudioPCMBuffer(pcmFormat: file.processingFormat,
+                                                 frameCapacity: AVAudioFrameCount(file.length)),
+                      (try? file.read(into: buf)) != nil, let data = buf.floatChannelData?[0] else {
+                    print("illisible : \(path)"); continue
+                }
+                var det = SnapOnsetDetector(rate: file.processingFormat.sampleRate)
+                var onsets: [Double] = []
+                var pos = 0
+                while pos < Int(buf.frameLength) {
+                    let n = min(1024, Int(buf.frameLength) - pos)
+                    onsets += det.feed(data + pos, count: n, startTime: Double(pos) / file.processingFormat.sampleRate)
+                    pos += n
+                }
+                let pairs = zip(onsets, onsets.dropFirst()).filter { $1 - $0 > 0.1 && $1 - $0 < 0.9 }
+                print("\(URL(fileURLWithPath: path).lastPathComponent) : pics " + onsets.map { String(format: "%.2f", $0) }.joined(separator: " ")
+                      + " → doubles claquements : " + (pairs.isEmpty ? "aucun" : pairs.map { String(format: "%.2f–%.2f", $0, $1) }.joined(separator: ", ")))
+            }
+            return
         }
         if args.contains("--test-recherche") {
             for phrase in args.drop(while: { $0 != "--test-recherche" }).dropFirst() {
@@ -166,8 +191,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
         }
         assistant.prepareGreetings()
         Task {
-            _ = await AudioRecorder.requestPermission()
-            _ = await WakeListener.requestPermissions()
+            print("[\(Date())] Démarrage : autorisation micro = \(AVCaptureDevice.authorizationStatus(for: .audio).rawValue), reconnaissance vocale = \(SFSpeechRecognizer.authorizationStatus().rawValue) (0 = pas encore demandée, 2 = refusée, 3 = accordée)")
+            fflush(stdout)
+            let mic = await AudioRecorder.requestPermission()
+            let speech = await WakeListener.requestPermissions()
+            print("[\(Date())] Autorisations : micro \(mic ? "OK" : "REFUSÉ"), reconnaissance vocale \(speech ? "OK" : "REFUSÉE")")
+            fflush(stdout)
             self.startWake()
             self.assistant.$state.dropFirst().removeDuplicates()
                 .sink { [weak self] s in self?.wakeFollow(s) }

@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>Label</key><string>ai.openjarvis.reveil</string>
+  <key>ProgramArguments</key>
+  <array><string>/Users/Evankouassi/.openjarvis/reveil/venv/bin/python</string><string>/Users/Evankouassi/.openjarvis/reveil/jarvis_reveil.py</string></array>
+  <key>RunAtLoad</key><true/>
+  <key>KeepAlive</key><true/>
+  <key>ThrottleInterval</key><integer>10</integer>
+  <key>StandardOutPath</key><string>/Users/Evankouassi/.openjarvis/logs/reveil.log</string>
+  <key>StandardErrorPath</key><string>/Users/Evankouassi/.openjarvis/logs/reveil.log</string>
+</dict>
+</plist>

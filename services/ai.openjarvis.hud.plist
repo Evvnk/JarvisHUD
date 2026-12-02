@@ -2,12 +2,27 @@
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
 <dict>
-  <key>Label</key><string>ai.openjarvis.hud</string>
-  <key>ProgramArguments</key>
-  <array><string>/Users/Evankouassi/Applications/Jarvis.app/Contents/MacOS/Jarvis</string><string>--hidden</string></array>
-  <key>RunAtLoad</key><true/>
-  <key>ProcessType</key><string>Interactive</string>
-  <key>StandardOutPath</key><string>/Users/Evankouassi/.openjarvis/logs/hud.log</string>
-  <key>StandardErrorPath</key><string>/Users/Evankouassi/.openjarvis/logs/hud.log</string>
+	<key>KeepAlive</key>
+	<dict>
+		<key>SuccessfulExit</key>
+		<false/>
+	</dict>
+	<key>Label</key>
+	<string>ai.openjarvis.hud</string>
+	<key>ProcessType</key>
+	<string>Interactive</string>
+	<key>ProgramArguments</key>
+	<array>
+		<string>/Users/Evankouassi/Applications/Jarvis.app/Contents/MacOS/Jarvis</string>
+		<string>--hidden</string>
+	</array>
+	<key>RunAtLoad</key>
+	<true/>
+	<key>StandardErrorPath</key>
+	<string>/Users/Evankouassi/.openjarvis/logs/hud.log</string>
+	<key>StandardOutPath</key>
+	<string>/Users/Evankouassi/.openjarvis/logs/hud.log</string>
+	<key>ThrottleInterval</key>
+	<integer>10</integer>
 </dict>
 </plist>

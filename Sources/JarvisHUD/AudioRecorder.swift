@@ -38,9 +38,10 @@ final class AudioRecorder {
         speechStarted = false; lastVoice = Date()
 
         let input = engine.inputNode
-        let format = input.outputFormat(forBus: 0)
-        sampleRate = format.sampleRate
-        input.installTap(onBus: 0, bufferSize: 1024, format: format) { [weak self] buffer, _ in
+        // Format réel du micro (format: nil) ; la fréquence est lue sur les blocs reçus.
+        sampleRate = input.inputFormat(forBus: 0).sampleRate
+        input.installTap(onBus: 0, bufferSize: 1024, format: nil) { [weak self] buffer, _ in
+            self?.sampleRate = buffer.format.sampleRate
             self?.process(buffer)
         }
         engine.prepare()
