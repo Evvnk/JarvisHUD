@@ -25,10 +25,15 @@ final class Assistant: ObservableObject {
 
     private let recorder = AudioRecorder()
     private let speaker = Speaker()
-    private var history: [ChatMessage] = [ChatMessage(role: "system", content: Config.persona)]
+    /// Mémoire durable (faits + derniers échanges), sur ce Mac uniquement.
+    private var memory = Memory.load()
     private var replyTask: Task<Void, Never>?
 
     init() {
+        // Reprend la conversation là où elle s'était arrêtée.
+        for m in memory.history.suffix(6) {
+            journal.append(Entry(role: m.role == "user" ? .user : .jarvis, text: m.content))
+        }
         recorder.onLevel = { [weak self] v in self?.push(level: Double(v)) }
         speaker.onLevel = { [weak self] v in self?.push(level: Double(v)) }
         speaker.onStart = { [weak self] in
@@ -173,22 +178,41 @@ final class Assistant: ObservableObject {
         replyTask?.cancel()
         speaker.stop()
         if handleModeCommand(text) { return }
+        if handleMemoryCommand(text) { return }
 
         journal.append(Entry(role: .user, text: text))
-        history.append(ChatMessage(role: "user", content: text))
-        if history.count > 13 { history.removeSubrange(1...(history.count - 13)) }  // garde le contexte court
         subtitle = text
         state = .thinking
 
         journal.append(Entry(role: .jarvis, text: ""))
         let index = journal.count - 1
         let started = Date()
-        let messages = history
+        // Consigne (personnalité, date, faits retenus) + 12 derniers messages + la question.
+        let system = memory.systemPrompt(cloud: cloud)
+        let past = Array(memory.history.suffix(12))
+        let searchQuery = WebSearch.query(for: text)
 
         replyTask = Task {
+            // Recherche web si la question en a besoin : seule la question part sur internet.
+            var context = system
+            if let q = searchQuery {
+                searching = true
+                let results = await WebSearch.run(q)
+                searching = false
+                if Task.isCancelled { return }
+                if !results.isEmpty {
+                    context += "\n\nRésultats d'une recherche web faite à l'instant pour « \(q) » :\n\(results)\n\n"
+                        + "Réponds à partir de ces résultats, à l'oral, sans lire d'adresse web. "
+                        + "Si utile, cite la source en une phrase (par exemple : d'après Météo-France). "
+                        + "S'ils ne répondent pas à la question, dis-le simplement."
+                }
+            }
+            let messages = [ChatMessage(role: "system", content: context)] + past
+                + [ChatMessage(role: "user", content: text)]
             var full = ""
             var pending = ""
             var first = true
+            var spokeOnce = false
             do {
                 for try await chunk in source(messages) {
                     if Task.isCancelled { return }
@@ -197,14 +221,17 @@ final class Assistant: ObservableObject {
                     pending += chunk
                     journal[index].text = full
                     subtitle = full
-                    while let cut = Assistant.sentenceEnd(in: pending) {
+                    // La première phrase part le plus tôt possible (coupure à la virgule autorisée).
+                    while let cut = Assistant.sentenceEnd(in: pending, firstChunk: !spokeOnce) {
                         speaker.enqueue(String(pending[..<cut]))
                         pending = String(pending[cut...])
+                        spokeOnce = true
                     }
                 }
                 if Task.isCancelled { return }
                 if !pending.trimmingCharacters(in: .whitespaces).isEmpty { speaker.enqueue(pending) }
-                history.append(ChatMessage(role: "assistant", content: full))
+                memory.remember([ChatMessage(role: "user", content: text), ChatMessage(role: "assistant", content: full)])
+                memory.save()
                 await speaker.waitUntilIdle()
                 if !Task.isCancelled {
                     state = .idle
@@ -226,6 +253,33 @@ final class Assistant: ObservableObject {
 
     /// Commandes vocales traitées sur le Mac, sans passer par un modèle :
     /// « passe en mode ChatGPT », « active le cloud », « repasse en local », « coupe ChatGPT »…
+    /// « Retiens que… », « oublie tout » : traité ici, sans modèle.
+    private func handleMemoryCommand(_ text: String) -> Bool {
+        guard let command = Memory.command(in: text) else { return false }
+        let reply: String
+        switch command {
+        case .remember(let fact):
+            memory.facts.append(fact)
+            reply = "C'est noté, je m'en souviendrai."
+        case .forgetAll:
+            memory = Memory()
+            journal.removeAll()
+            journal.append(Entry(role: .user, text: text))
+            reply = "C'est fait, j'ai tout oublié. On repart de zéro."
+        }
+        memory.save()
+        if case .remember = command { journal.append(Entry(role: .user, text: text)) }
+        journal.append(Entry(role: .jarvis, text: reply))
+        subtitle = reply
+        state = .thinking
+        speaker.enqueue(reply)
+        Task {
+            await speaker.waitUntilIdle()
+            if state == .thinking || state == .speaking { state = .idle; level = 0; smile() }
+        }
+        return true
+    }
+
     /// true = passer sur ChatGPT, false = repasser en local, nil = phrase ordinaire.
     nonisolated static func modeIntent(_ text: String) -> Bool? {
         let t = text.lowercased().folding(options: .diacriticInsensitive, locale: Locale(identifier: "fr_FR"))
@@ -289,6 +343,9 @@ final class Assistant: ObservableObject {
 
     // MARK: - Humeur (pour le visage de la notch)
 
+    /// Vrai pendant une recherche web (affiché dans la notch).
+    @Published var searching = false
+
     /// Vrai pendant un court instant après une réponse : le visage sourit.
     @Published var smiling = false
 
@@ -313,7 +370,7 @@ final class Assistant: ObservableObject {
     }
 
     /// Fin de phrase prononçable : ponctuation suivie d'un espace, ou retour à la ligne.
-    nonisolated static func sentenceEnd(in s: String) -> String.Index? {
+    nonisolated static func sentenceEnd(in s: String, firstChunk: Bool = false) -> String.Index? {
         var i = s.startIndex
         var length = 0
         while i < s.endIndex {
@@ -322,7 +379,7 @@ final class Assistant: ObservableObject {
             length += 1
             if c == "\n", length > 2 { return next }
             if ".!?…;:".contains(c), next < s.endIndex, s[next].isWhitespace, length >= 8 { return next }
-            if c == ",", next < s.endIndex, s[next].isWhitespace, length >= 90 { return next }
+            if c == ",", next < s.endIndex, s[next].isWhitespace, length >= (firstChunk ? 15 : 90) { return next }
             i = next
         }
         return nil

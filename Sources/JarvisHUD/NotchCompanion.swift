@@ -167,7 +167,9 @@ struct CompanionView: View {
         switch state {
         case .listening: return "Je t'écoute…"
         case .transcribing: return "J'ai compris, une seconde…"
-        case .thinking: return assistant.cloud ? "Je lui pose la question…" : "Une seconde…"
+        case .thinking:
+            if assistant.searching { return "Je cherche sur internet…" }
+            return assistant.cloud ? "Je lui pose la question…" : "Une seconde…"
         case .speaking: return assistant.subtitle
         case .offline: return "Mon serveur local ne répond pas"
         case .error: return assistant.subtitle

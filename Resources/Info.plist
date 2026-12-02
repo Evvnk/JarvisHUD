@@ -7,7 +7,9 @@
 	<key>CFBundleExecutable</key>
 	<string>Jarvis</string>
 	<key>CFBundleIconFile</key>
-	<string>AppIcon</string>
+	<string>Jarvis</string>
+	<key>CFBundleIconName</key>
+	<string>Jarvis</string>
 	<key>CFBundleIdentifier</key>
 	<string>local.openjarvis.hud</string>
 	<key>CFBundleName</key>

@@ -49,7 +49,9 @@ enum JarvisAPI {
         AsyncThrowingStream { continuation in
             let task = Task {
                 do {
-                    var req = URLRequest(url: Config.api.appendingPathComponent("v1/chat/completions"))
+                    // Directement le modèle MLX local : les mots arrivent au fil de l'eau
+                    // (le serveur OpenJarvis, lui, renvoie la réponse d'un bloc).
+                    var req = URLRequest(url: Config.mlx.appendingPathComponent("v1/chat/completions"))
                     req.httpMethod = "POST"
                     req.timeoutInterval = 180
                     req.setValue("application/json", forHTTPHeaderField: "Content-Type")
@@ -58,6 +60,7 @@ enum JarvisAPI {
                         "stream": true,
                         "max_tokens": 400,
                         "temperature": 0.6,
+                        "chat_template_kwargs": ["enable_thinking": false],
                         "messages": messages.map { ["role": $0.role, "content": $0.content] },
                     ]
                     req.httpBody = try JSONSerialization.data(withJSONObject: payload)

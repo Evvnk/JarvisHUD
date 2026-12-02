@@ -1,0 +1,20 @@
+#!/usr/bin/env bash
+# jarvis-chatgpt "ta question" — Jarvis répond via ChatGPT (ton abonnement, par Codex).
+# La question part chez OpenAI. Pour rester en local, utilise `jarvis ask`.
+set -euo pipefail
+if [[ $# -eq 0 ]]; then
+    echo "Usage : jarvis-chatgpt \"ta question\"" >&2
+    exit 1
+fi
+DIR="$HOME/.openjarvis/cloud-vide"
+mkdir -p "$DIR"
+OUT="$(mktemp -t jarvis-chatgpt)"
+trap 'rm -f "$OUT"' EXIT
+PROMPT="Tu es Jarvis, l'assistant de l'utilisateur. Tu le tutoies, tu parles de façon détendue et naturelle, en français, sans markdown. Tu réponds via ChatGPT (mode cloud). N'utilise aucun outil et ne lis aucun fichier : réponds directement.
+
+Question : $*"
+codex exec --skip-git-repo-check --ephemeral --sandbox read-only --ignore-rules \
+    -C "$DIR" -c model_reasoning_effort=low -o "$OUT" "$PROMPT" >/dev/null 2>&1 \
+    || { echo "ChatGPT (Codex) n'a pas répondu. Vérifie la connexion : codex login" >&2; exit 1; }
+cat "$OUT"
+echo

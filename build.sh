@@ -10,10 +10,22 @@ rm -rf "$APP"
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
 cp .build/release/JarvisHUD "$APP/Contents/MacOS/Jarvis"
 cp Resources/Info.plist "$APP/Contents/Info.plist"
-[ -f Resources/AppIcon.icns ] && cp Resources/AppIcon.icns "$APP/Contents/Resources/"
+# Icône Liquid Glass (Icon Composer) : compilée par actool en Assets.car + Jarvis.icns.
+xcrun actool "$PWD/Resources/Jarvis.icon" --compile "$PWD/$APP/Contents/Resources" --app-icon Jarvis \
+    --platform macosx --minimum-deployment-target 14.0 --target-device mac \
+    --output-partial-info-plist /tmp/jarvis-icon-partial.plist \
+    --enable-on-demand-resources NO --development-region fr >/dev/null
 
-# Signature locale (ad hoc) : suffisante pour le micro et les notifications sur ce Mac.
-codesign --force --deep --sign - "$APP"
+# Signature stable avec le certificat « Apple Development » du Mac : macOS garde
+# les autorisations (micro, reconnaissance vocale) d'une version à l'autre.
+# Sans certificat, on retombe sur une signature locale (ad hoc).
+IDENTITY="$(security find-identity -v -p codesigning | awk -F'"' '/Apple Development/ {print $2; exit}')"
+if [ -n "$IDENTITY" ]; then
+    codesign --force --deep \
+        --sign "$IDENTITY" "$APP"
+else
+    codesign --force --deep --sign - "$APP"
+fi
 
 mkdir -p "$HOME/Applications"
 rm -rf "$HOME/Applications/Jarvis.app"

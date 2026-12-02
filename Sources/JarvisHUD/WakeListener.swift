@@ -9,8 +9,14 @@ import Speech
 /// Rien n'est enregistré : l'audio est analysé au fil de l'eau puis oublié.
 final class WakeListener: NSObject, SNResultsObserving {
     enum Reason: String { case voice = "Hey Jarvis", snap = "double claquement" }
+    /// .wake : attend « Hey Jarvis » ou les claquements.
+    /// .barge : pendant que Jarvis parle, attend « stop », « arrête », « attends »…
+    enum Mode { case wake, barge }
 
     var onWake: ((Reason) -> Void)?
+    /// Interruption : true si l'utilisateur veut reprendre la parole (« attends »).
+    var onBarge: ((Bool) -> Void)?
+    var mode: Mode = .wake
     var useVoice = true
     var useSnap = true
     /// Pourquoi « Hey Jarvis » est indisponible, le cas échéant.
@@ -35,8 +41,13 @@ final class WakeListener: NSObject, SNResultsObserving {
     private var restartTimer: Timer?
 
     private var lastWake = Date.distantPast
-    private static let wakeWords = try! NSRegularExpression(
-        pattern: #"\b(h?ey|eh|hé|ok|salut|dis)?\s*(jarvis+e?|jarvice|jervis|djarvis|jar vis)\b"#,
+    /// « Hey Jarvis », « OK Jarvis », « Dis Jarvis »… mais plus le mot « Jarvis » tout seul
+    /// (il se réveillait dès qu'on parlait de lui).
+    static let wakeWords = try! NSRegularExpression(
+        pattern: #"\b(h?ey|eh|hé|he|ok|okay|dis|salut|yo)[ ,!]*(jarvis+e?|jarvice|jervis|djarvis|jar vis|jarvy)\b"#,
+        options: [.caseInsensitive])
+    static let stopWords = try! NSRegularExpression(
+        pattern: #"\b(stop+e?|arr[eê]te|tais[- ]toi|chut|silence|attends?|attendez|ça suffit|ca suffit|laisse tomber)\b"#,
         options: [.caseInsensitive])
 
     // MARK: - Démarrage / arrêt
@@ -49,12 +60,16 @@ final class WakeListener: NSObject, SNResultsObserving {
     }
 
     func start() {
-        guard !running, useVoice || useSnap else { return }
+        let voice = mode == .barge ? true : useVoice
+        let snap = mode == .barge ? false : useSnap
+        guard !running, voice || snap else { return }
         let input = engine.inputNode
+        // Annulation d'écho quand Jarvis parle : il ne doit pas s'entendre lui-même.
+        try? input.setVoiceProcessingEnabled(mode == .barge)
         let format = input.outputFormat(forBus: 0)
         guard format.sampleRate > 0 else { return }
 
-        if useSnap {
+        if snap {
             let analyzer = SNAudioStreamAnalyzer(format: format)
             if let req = try? SNClassifySoundRequest(classifierIdentifier: .version1) {
                 req.windowDuration = CMTime(seconds: 0.5, preferredTimescale: 48_000)
@@ -63,7 +78,7 @@ final class WakeListener: NSObject, SNResultsObserving {
             }
             self.analyzer = analyzer
         }
-        if useVoice { startRecognition() }
+        if voice { startRecognition() }
 
         input.installTap(onBus: 0, bufferSize: 2048, format: format) { [weak self] buffer, when in
             self?.process(buffer, when: when)
@@ -91,13 +106,13 @@ final class WakeListener: NSObject, SNResultsObserving {
     // MARK: - Audio
 
     private func process(_ buffer: AVAudioPCMBuffer, when: AVAudioTime) {
-        if useSnap {
+        if analyzer != nil {
             detectOnsets(buffer)
             let position = framePosition
             framePosition += AVAudioFramePosition(buffer.frameLength)
             analysisQueue.async { [weak self] in self?.analyzer?.analyze(buffer, atAudioFramePosition: position) }
         }
-        if useVoice { request?.append(buffer) }
+        request?.append(buffer)
     }
 
     /// Repère les pics sonores très brefs (attaque sèche typique d'un claquement).
@@ -160,7 +175,13 @@ final class WakeListener: NSObject, SNResultsObserving {
         request = req
         task = recognizer.recognitionTask(with: req) { [weak self] result, error in
             guard let self else { return }
-            if let text = result?.bestTranscription.formattedString, self.containsWakeWord(text) {
+            if let text = result?.bestTranscription.formattedString, self.mode == .barge,
+               let word = Self.match(Self.stopWords, in: text) {
+                self.log("Interruption : « \(word) »")
+                let resume = word.lowercased().hasPrefix("attend")
+                DispatchQueue.main.async { self.onBarge?(resume) }
+            } else if let text = result?.bestTranscription.formattedString, self.mode == .wake,
+                      Self.match(Self.wakeWords, in: text) != nil {
                 self.log("Réveil : « \(text.suffix(40)) »")
                 self.fire(.voice)
                 DispatchQueue.main.async { self.restartRecognition() }
@@ -187,13 +208,15 @@ final class WakeListener: NSObject, SNResultsObserving {
 
     private func restartRecognition() {
         stopRecognition()
-        if running, useVoice { startRecognition() }
+        if running, useVoice || mode == .barge { startRecognition() }
     }
 
-    private func containsWakeWord(_ text: String) -> Bool {
+    /// Cherche le motif dans la fin de la transcription ; renvoie le mot trouvé.
+    static func match(_ regex: NSRegularExpression, in text: String) -> String? {
         let tail = String(text.suffix(60))
-        let range = NSRange(tail.startIndex..., in: tail)
-        return Self.wakeWords.firstMatch(in: tail, range: range) != nil
+        guard let m = regex.firstMatch(in: tail, range: NSRange(tail.startIndex..., in: tail)),
+              let r = Range(m.range, in: tail) else { return nil }
+        return String(tail[r])
     }
 
     // MARK: -

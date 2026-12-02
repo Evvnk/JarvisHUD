@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>Label</key><string>ai.openjarvis.voix</string>
+  <key>ProgramArguments</key>
+  <array><string>/Users/Evankouassi/.openjarvis/tts-venv/bin/python</string><string>/Users/Evankouassi/.openjarvis/voix/jarvis_tts_server.py</string></array>
+  <key>RunAtLoad</key><true/>
+  <key>KeepAlive</key><dict><key>SuccessfulExit</key><false/></dict>
+  <key>ThrottleInterval</key><integer>30</integer>
+  <key>ProcessType</key><string>Interactive</string>
+  <key>StandardOutPath</key><string>/Users/Evankouassi/.openjarvis/logs/voix.log</string>
+  <key>StandardErrorPath</key><string>/Users/Evankouassi/.openjarvis/logs/voix.log</string>
+</dict>
+</plist>

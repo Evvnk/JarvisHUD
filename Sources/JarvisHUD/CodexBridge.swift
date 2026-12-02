@@ -42,8 +42,8 @@ enum CodexBridge {
 
     /// Codex reçoit une seule consigne : la personnalité + la conversation récente.
     private static func prompt(from messages: [ChatMessage]) -> String {
-        var lines = [Config.persona.replacingOccurrences(of: "Tu tournes en local sur son Mac.",
-                                                         with: "En ce moment, tu réponds via ChatGPT (mode cloud)."),
+        let system = messages.first { $0.role == "system" }?.content ?? Config.persona
+        var lines = [system,
                      "",
                      "N'utilise aucun outil et ne lis aucun fichier : réponds directement.",
                      "",

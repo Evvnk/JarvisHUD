@@ -80,3 +80,40 @@ struct SmileShape: Shape {
         return p
     }
 }
+
+
+/// Calques séparés pour Icon Composer (Liquid Glass) : macOS ajoute lui-même
+/// le verre, les reflets, l'ombre et les variantes sombre / teintée.
+enum IconLayers {
+    static let cyanTop = Color(red: 0.55, green: 0.95, blue: 1.0)
+    static let cyanBottom = Color(red: 0.12, green: 0.70, blue: 0.98)
+
+    /// La tête : un écran noir arrondi, sans ombre (le système l'ajoute).
+    static var head: some View {
+        RoundedRectangle(cornerRadius: 210, style: .continuous)
+            .fill(LinearGradient(colors: [Color(red: 0.20, green: 0.21, blue: 0.25),
+                                          Color(red: 0.03, green: 0.03, blue: 0.05)],
+                                 startPoint: .top, endPoint: .bottom))
+            .frame(width: 700, height: 540)
+            .frame(width: 1024, height: 1024)
+    }
+
+    /// Le visage : deux yeux et un sourire, en dégradé cyan.
+    static var face: some View {
+        ZStack {
+            HStack(spacing: 150) {
+                Capsule().fill(LinearGradient(colors: [cyanTop, cyanBottom], startPoint: .top, endPoint: .bottom))
+                    .frame(width: 92, height: 176)
+                Capsule().fill(LinearGradient(colors: [cyanTop, cyanBottom], startPoint: .top, endPoint: .bottom))
+                    .frame(width: 92, height: 176)
+            }
+            .offset(y: -30)
+            SmileShape()
+                .stroke(LinearGradient(colors: [cyanTop, cyanBottom], startPoint: .top, endPoint: .bottom),
+                        style: StrokeStyle(lineWidth: 32, lineCap: .round))
+                .frame(width: 140, height: 50)
+                .offset(y: 140)
+        }
+        .frame(width: 1024, height: 1024)
+    }
+}

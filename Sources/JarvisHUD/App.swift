@@ -8,8 +8,59 @@ import UserNotifications
 enum JarvisMain {
     static func main() {
         let args = CommandLine.arguments
+        if let i = args.firstIndex(of: "--icon-layers"), i + 1 < args.count {
+            MainActor.assumeIsolated {
+                Snapshot.saveLayer(IconLayers.head, to: args[i + 1] + "/tete.png")
+                Snapshot.saveLayer(IconLayers.face, to: args[i + 1] + "/visage.png")
+            }
+            return
+        }
         if let i = args.firstIndex(of: "--icon"), i + 1 < args.count {
             MainActor.assumeIsolated { Snapshot.icon(to: args[i + 1]) }
+            return
+        }
+        if let i = args.firstIndex(of: "--ask"), i + 1 < args.count {
+            // Question tapée, chaîne complète sans voix : recherche éventuelle + modèle local.
+            Task {
+                let q = args[i + 1]
+                var system = Memory.load().systemPrompt(cloud: false)
+                let t = Date()
+                if let query = WebSearch.query(for: q) {
+                    let r = await WebSearch.run(query)
+                    print(String(format: "Recherche web (%.1f s) : %d caractères trouvés", Date().timeIntervalSince(t), r.count))
+                    system += "\n\nRésultats d'une recherche web pour « \(query) » :\n\(r)\n\nRéponds à partir de ces résultats, à l'oral, en citant la source en une phrase."
+                }
+                var reply = ""
+                do {
+                    for try await c in JarvisAPI.streamChat([ChatMessage(role: "system", content: system), ChatMessage(role: "user", content: q)]) { reply += c }
+                    print(String(format: "Jarvis (%.1f s) : %@", Date().timeIntervalSince(t), reply))
+                } catch { print("ÉCHEC : \(error.localizedDescription)") }
+                exit(0)
+            }
+            dispatchMain()
+        }
+        if args.contains("--test-recherche") {
+            for phrase in args.drop(while: { $0 != "--test-recherche" }).dropFirst() {
+                print("\(WebSearch.query(for: phrase).map { "CHERCHE « \($0) »" } ?? "—") ← \(phrase)")
+            }
+            return
+        }
+        if args.contains("--test-memoire") {
+            for phrase in args.drop(while: { $0 != "--test-memoire" }).dropFirst() {
+                switch Memory.command(in: phrase) {
+                case .remember(let f)?: print("RETIENT  « \(f) »   ← \(phrase)")
+                case .forgetAll?: print("OUBLIE   ← \(phrase)")
+                case nil: print("—        \(phrase)")
+                }
+            }
+            return
+        }
+        if args.contains("--test-reveil") {
+            for phrase in args.drop(while: { $0 != "--test-reveil" }).dropFirst() {
+                let wakeHit = WakeListener.match(WakeListener.wakeWords, in: phrase) != nil
+                let stop = WakeListener.match(WakeListener.stopWords, in: phrase)
+                print("\(wakeHit ? "RÉVEIL " : "       ") \(stop.map { "STOP(\($0))" } ?? "        ") \(phrase)")
+            }
             return
         }
         if args.contains("--test-commandes") {
@@ -108,6 +159,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
 
         // Réveil : « Hey Jarvis » ou double claquement → salutation puis écoute, dans la notch.
         wake.onWake = { [weak self] _ in self?.assistant.wakeUp() }
+        wake.onBarge = { [weak self] resume in
+            guard let self, self.assistant.state == .speaking else { return }
+            self.assistant.interrupt()
+            if resume { self.assistant.startListening(chime: false) }   // « attends » : il t'écoute
+        }
         assistant.prepareGreetings()
         Task {
             _ = await AudioRecorder.requestPermission()
@@ -174,6 +230,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
         voiceWakeItem?.target = self
         snapWakeItem = menu.addItem(withTitle: "Réveil par double claquement de doigts", action: #selector(menuSnapWake), keyEquivalent: "")
         snapWakeItem?.target = self
+        searchItem = menu.addItem(withTitle: "Recherche web automatique (actualité, météo…)", action: #selector(menuSearch), keyEquivalent: "")
+        searchItem?.target = self
+        searchItem?.state = WebSearch.autoEnabled ? .on : .off
         menu.addItem(.separator())
         menu.addItem(withTitle: "Quitter Jarvis", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
         statusItem.menu = menu
@@ -195,6 +254,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
     private var companion: NotchCompanion?
     private let wake = WakeListener()
     private var voiceWakeItem: NSMenuItem?
+    private var searchItem: NSMenuItem?
     private var snapWakeItem: NSMenuItem?
     private var resumeWake: DispatchWorkItem?
     private var cloudItem: NSMenuItem?
@@ -204,6 +264,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
     @objc private func menuCompanion() { companion?.alwaysVisible.toggle() }
 
     @objc private func menuShow() { show() }
+
+    @objc private func menuSearch() {
+        WebSearch.autoEnabled.toggle()
+        searchItem?.state = WebSearch.autoEnabled ? .on : .off
+    }
 
     @objc private func menuVoiceWake() { setWake(voice: !UserDefaults.standard.bool(forKey: "wakeVoiceOff") ? false : true, snap: nil) }
     @objc private func menuSnapWake() { setWake(voice: nil, snap: UserDefaults.standard.bool(forKey: "wakeSnapOff")) }
@@ -224,6 +289,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
         voiceWakeItem?.state = voiceOn ? .on : .off
         snapWakeItem?.state = snapOn ? .on : .off
         guard assistant.state == .idle else { return }
+        wake.stop()
+        wake.mode = .wake
         wake.start()
         if voiceOn, let problem = wake.voiceProblem {
             voiceWakeItem?.title = "Réveil par « Hey Jarvis » (indisponible)"
@@ -240,6 +307,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
             let item = DispatchWorkItem { [weak self] in self?.startWake() }
             resumeWake = item
             DispatchQueue.main.asyncAfter(deadline: .now() + 1.2, execute: item)
+        } else if state == .speaking {
+            // Pendant qu'il parle : on peut l'interrompre (« stop », « attends »…).
+            wake.stop()
+            wake.mode = .barge
+            wake.start()
         } else {
             wake.stop()
         }
@@ -308,6 +380,8 @@ enum Snapshot {
         save(JarvisIcon().frame(width: 1024, height: 1024), scale: 1, to: path)
     }
 
+    static func saveLayer<V: View>(_ view: V, to path: String) { save(view, scale: 1, to: path) }
+
     private static func save<V: View>(_ view: V, scale: CGFloat, to path: String) {
         let renderer = ImageRenderer(content: view)
         renderer.scale = scale
@@ -333,16 +407,20 @@ enum SelfTest {
             t = Date()
             var reply = ""
             var firstChunk: Double?
+            var firstSentence: Double?
             let messages = [ChatMessage(role: "system", content: Config.persona), ChatMessage(role: "user", content: text)]
             for try await chunk in JarvisAPI.streamChat(messages) {
                 if firstChunk == nil { firstChunk = Date().timeIntervalSince(t) }
                 reply += chunk
+                if firstSentence == nil, Assistant.sentenceEnd(in: reply, firstChunk: true) != nil {
+                    firstSentence = Date().timeIntervalSince(t)
+                }
             }
-            print(String(format: "2. Réponse (premier mot %.2f s, total %.2f s) : %@",
-                         firstChunk ?? 0, Date().timeIntervalSince(t), reply))
+            print(String(format: "2. Réponse (premier mot %.2f s, première phrase %.2f s, total %.2f s) : %@",
+                         firstChunk ?? 0, firstSentence ?? 0, Date().timeIntervalSince(t), reply))
 
             t = Date()
-            let first = Assistant.sentenceEnd(in: reply + " ").map { String((reply + " ")[..<$0]) } ?? reply
+            let first = Assistant.sentenceEnd(in: reply + " ", firstChunk: true).map { String((reply + " ")[..<$0]) } ?? reply
             let url = await Speaker.synthesize(Speaker.clean(first))
             print(String(format: "3. Voix (%.2f s) : %@", Date().timeIntervalSince(t), url?.path ?? "ÉCHEC"))
         } catch {

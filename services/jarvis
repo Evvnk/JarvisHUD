@@ -1,0 +1,6 @@
+#!/usr/bin/env bash
+# OpenJarvis — MODE LOCAL UNIQUEMENT. Aucune clé cloud n'est chargée :
+# même si le serveur MLX est arrêté, aucun basculement vers le cloud n'est possible.
+OPENJARVIS_HOME="${OPENJARVIS_HOME:-$HOME/.openjarvis}"
+unset NIM_API_KEY NVIDIA_API_KEY GEMINI_API_KEY GOOGLE_API_KEY GROQ_API_KEY OPENAI_API_KEY ANTHROPIC_API_KEY OPENROUTER_API_KEY MINIMAX_API_KEY ATLASCLOUD_API_KEY
+exec "$OPENJARVIS_HOME/.venv/bin/jarvis" "$@"
