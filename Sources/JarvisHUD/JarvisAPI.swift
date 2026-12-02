@@ -44,8 +44,29 @@ enum JarvisAPI {
             .trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
+    /// Ce que renvoie le modèle au fil de l'eau : du texte, ou une action à exécuter.
+    enum Event {
+        case text(String)
+        case tool(ToolCall)
+    }
+
     /// Discussion en continu : renvoie les morceaux de texte au fil de l'eau.
     static func streamChat(_ messages: [ChatMessage]) -> AsyncThrowingStream<String, Error> {
+        AsyncThrowingStream { continuation in
+            let task = Task {
+                do {
+                    for try await event in stream(messages, tools: nil) {
+                        if case .text(let t) = event { continuation.yield(t) }
+                    }
+                    continuation.finish()
+                } catch { continuation.finish(throwing: error) }
+            }
+            continuation.onTermination = { _ in task.cancel() }
+        }
+    }
+
+    /// Discussion en continu avec des actions possibles (`tools`, format OpenAI).
+    static func stream(_ messages: [ChatMessage], tools: [[String: Any]]?) -> AsyncThrowingStream<Event, Error> {
         AsyncThrowingStream { continuation in
             let task = Task {
                 do {
@@ -55,7 +76,7 @@ enum JarvisAPI {
                     req.httpMethod = "POST"
                     req.timeoutInterval = 180
                     req.setValue("application/json", forHTTPHeaderField: "Content-Type")
-                    let payload: [String: Any] = [
+                    var payload: [String: Any] = [
                         "model": Config.model,
                         "stream": true,
                         "max_tokens": 400,
@@ -63,7 +84,10 @@ enum JarvisAPI {
                         "chat_template_kwargs": ["enable_thinking": false],
                         "messages": messages.map { ["role": $0.role, "content": $0.content] },
                     ]
+                    if let tools { payload["tools"] = tools }
                     req.httpBody = try JSONSerialization.data(withJSONObject: payload)
+                    // Les actions arrivent par morceaux (nom, puis arguments) : on les assemble par index.
+                    var calls: [Int: (name: String, args: String)] = [:]
 
                     let (bytes, resp) = try await URLSession.shared.bytes(for: req)
                     let code = (resp as? HTTPURLResponse)?.statusCode ?? 0
@@ -76,10 +100,22 @@ enum JarvisAPI {
                         guard let data = json.data(using: .utf8),
                               let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
                               let choices = obj["choices"] as? [[String: Any]],
-                              let delta = choices.first?["delta"] as? [String: Any],
-                              let content = delta["content"] as? String, !content.isEmpty
+                              let delta = choices.first?["delta"] as? [String: Any]
                         else { continue }
-                        continuation.yield(content)
+                        for (n, call) in ((delta["tool_calls"] as? [[String: Any]]) ?? []).enumerated() {
+                            let i = call["index"] as? Int ?? n
+                            let f = call["function"] as? [String: Any] ?? [:]
+                            var c = calls[i] ?? ("", "")
+                            c.name += f["name"] as? String ?? ""
+                            c.args += f["arguments"] as? String ?? ""
+                            calls[i] = c
+                        }
+                        if let content = delta["content"] as? String, !content.isEmpty {
+                            continuation.yield(.text(content))
+                        }
+                    }
+                    for (_, c) in calls.sorted(by: { $0.key < $1.key }) where !c.name.isEmpty {
+                        continuation.yield(.tool(ToolCall(name: c.name, json: c.args)))
                     }
                     continuation.finish()
                 } catch {

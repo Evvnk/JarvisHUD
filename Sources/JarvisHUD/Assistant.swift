@@ -40,6 +40,7 @@ final class Assistant: ObservableObject {
             guard let self else { return }
             if self.state == .thinking { self.state = .speaking }
         }
+        MacActions.announce = { [weak self] message in self?.say(message) }
     }
 
     private func push(level v: Double) {
@@ -177,6 +178,7 @@ final class Assistant: ObservableObject {
         guard !text.isEmpty else { return }
         replyTask?.cancel()
         speaker.stop()
+        if handleConfirmation(text) { return }
         if handleAppCommand(text) { return }
         if handleModeCommand(text) { return }
         if handleMemoryCommand(text) { return }
@@ -214,8 +216,14 @@ final class Assistant: ObservableObject {
             var pending = ""
             var first = true
             var spokeOnce = false
+            var action: ToolCall?
             do {
-                for try await chunk in source(messages) {
+                // Aiguillage : si la phrase ressemble à une demande d'action, le modèle local
+                // (consigne courte, sans personnalité) décide s'il faut agir sur le Mac.
+                // Il s'arrête au premier mot de texte, donc une simple question ne coûte presque rien.
+                if MacActions.mayBeAction(text) { action = await firstLocalAction(MacActions.routerMessages(for: text)) }
+                let chunks: AsyncThrowingStream<String, Error> = action != nil ? AsyncThrowingStream { $0.finish() } : source(messages)
+                for try await chunk in chunks {
                     if Task.isCancelled { return }
                     if first { first = false; lastLatency = Date().timeIntervalSince(started) }
                     full += chunk
@@ -230,6 +238,11 @@ final class Assistant: ObservableObject {
                     }
                 }
                 if Task.isCancelled { return }
+                if let action, full.trimmingCharacters(in: .whitespacesAndNewlines).count < 3 {
+                    lastLatency = Date().timeIntervalSince(started)
+                    await perform(action, user: text, index: index)
+                    return
+                }
                 if !pending.trimmingCharacters(in: .whitespaces).isEmpty { speaker.enqueue(pending) }
                 memory.remember([ChatMessage(role: "user", content: text), ChatMessage(role: "assistant", content: full)])
                 memory.save()
@@ -256,14 +269,11 @@ final class Assistant: ObservableObject {
     /// « passe en mode ChatGPT », « active le cloud », « repasse en local », « coupe ChatGPT »…
     /// « Ouvre Safari », « lance le Terminal »… : traité ici, sans modèle.
     private func handleAppCommand(_ text: String) -> Bool {
-        guard let name = AppLauncher.requestedName(in: text) else { return false }
-        let reply: String
-        if let app = AppLauncher.find(name) {
-            AppLauncher.open(app)
-            reply = "J'ouvre \(app.name)."
-        } else {
-            reply = "Je ne trouve pas d'application qui s'appelle \(name) sur ton Mac."
-        }
+        // « Lance la musique », « ouvre le projet X dans VS Code »… : c'est une action pour le modèle.
+        guard let name = AppLauncher.requestedName(in: text), !MacActions.isRicherRequest(name),
+              let app = AppLauncher.find(name) else { return false }
+        AppLauncher.open(app)
+        let reply = "J'ouvre \(app.name)."
         journal.append(Entry(role: .user, text: text))
         journal.append(Entry(role: .jarvis, text: reply))
         subtitle = reply
@@ -274,6 +284,90 @@ final class Assistant: ObservableObject {
             if state == .thinking || state == .speaking { state = .idle; level = 0; smile() }
         }
         return true
+    }
+
+    // MARK: - Actions sur le Mac
+
+    /// Action difficile à annuler, en attente d'un « oui » (valable une minute).
+    private var pendingConfirmation: (perform: @MainActor () async -> String, asked: Date)?
+
+    /// Exécute une action choisie par le modèle, puis le dit (ou demande confirmation).
+    private func perform(_ call: ToolCall, user: String, index: Int) async {
+        print("[\(Date())] Action : \(call.name) \(call.arguments)")
+        switch await MacActions.run(call) {
+        case .done(let reply):
+            finishReply(reply, user: user, index: index)
+        case .confirm(let question, let action):
+            pendingConfirmation = (action, Date())
+            finishReply(question, user: user, index: index, listenAfter: true)
+        }
+    }
+
+    /// Réponse courte : écrite, dite, mémorisée ; éventuellement Jarvis réécoute ensuite.
+    private func finishReply(_ reply: String, user: String?, index: Int? = nil, listenAfter: Bool = false) {
+        if let index, journal.indices.contains(index) { journal[index].text = reply }
+        else { journal.append(Entry(role: .jarvis, text: reply)) }
+        subtitle = reply
+        if state != .speaking { state = .thinking }
+        speaker.enqueue(reply)
+        if let user {
+            memory.remember([ChatMessage(role: "user", content: user), ChatMessage(role: "assistant", content: reply)])
+            memory.save()
+        }
+        replyTask = Task {
+            await speaker.waitUntilIdle()
+            guard !Task.isCancelled, state == .thinking || state == .speaking else { return }
+            state = .idle
+            level = 0
+            if listenAfter { startListening(chime: false) } else { smile() }
+        }
+    }
+
+    /// Annonce spontanée (fin d'un minuteur…), sans couper une réponse en cours.
+    func say(_ message: String) {
+        guard state == .idle || state.isFault else {
+            Task { try? await Task.sleep(nanoseconds: 2_000_000_000); say(message) }
+            return
+        }
+        finishReply(message, user: nil)
+    }
+
+    /// Réponse à « Tu confirmes ? » : oui → l'action part ; non → annulée ; autre chose → oubliée.
+    private func handleConfirmation(_ text: String) -> Bool {
+        guard let pending = pendingConfirmation else { return false }
+        pendingConfirmation = nil
+        guard Date().timeIntervalSince(pending.asked) < 60 else { return false }
+        let t = AppLauncher.normalize(text)
+        let yes = ["oui", "ouais", "ouaisvasy", "vasy", "confirme", "jeconfirme", "ok", "daccord", "biensur", "fais le", "faisle", "ouivasy", "ouiconfirme", "yes", "exactement", "cestca"]
+        let no = ["non", "nonmerci", "annule", "laisse", "laissetomber", "stop", "attends", "pas maintenant", "pasmaintenant", "surtoutpas", "nan"]
+        let isYes = yes.contains(t) || (t.hasPrefix("oui") && t.count < 20)
+        let isNo = no.contains(t) || (t.hasPrefix("non") && t.count < 20)
+        guard isYes || isNo else { return false }
+        journal.append(Entry(role: .user, text: text))
+        guard isYes else {
+            finishReply("D'accord, j'annule.", user: text)
+            return true
+        }
+        state = .thinking
+        Task {
+            let reply = await pending.perform()
+            finishReply(reply, user: text)
+        }
+        return true
+    }
+
+    /// Le modèle local décide seulement s'il faut agir (s'arrête au premier mot de texte).
+    private func firstLocalAction(_ messages: [ChatMessage]) async -> ToolCall? {
+        do {
+            for try await event in JarvisAPI.stream(messages, tools: MacActions.tools) {
+                switch event {
+                case .tool(let call): return call
+                case .text(let t) where !t.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty: return nil
+                default: continue
+                }
+            }
+        } catch {}
+        return nil
     }
 
     /// « Retiens que… », « oublie tout » : traité ici, sans modèle.

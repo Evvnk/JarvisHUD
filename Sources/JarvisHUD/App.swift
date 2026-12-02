@@ -51,6 +51,47 @@ enum JarvisMain {
             }
             dispatchMain()
         }
+        if let i = args.firstIndex(of: "--action"), i + 1 < args.count {
+            // Quelle action le modèle local choisit pour chaque phrase ; avec --exec, il l'exécute.
+            let exec = args.contains("--exec")
+            let phrases = args[(i + 1)...].filter { $0 != "--exec" }
+            Task { @MainActor in
+                for phrase in phrases {
+                    let t = Date()
+                    var call: ToolCall?, text = ""
+                    do {
+                        for try await e in JarvisAPI.stream(MacActions.routerMessages(for: phrase), tools: MacActions.tools) {
+                            switch e { case .tool(let c): call = call ?? c; case .text(let s): text += s }
+                        }
+                    } catch { print("ÉCHEC : \(error.localizedDescription)") }
+                    let ms = Int(Date().timeIntervalSince(t) * 1000)
+                    guard let call else { print("— (\(ms) ms) texte : \(text.prefix(80))  ← \(phrase)"); continue }
+                    let argsText = (try? JSONSerialization.data(withJSONObject: call.arguments, options: [.sortedKeys]))
+                        .map { String(decoding: $0, as: UTF8.self) } ?? ""
+                    print("\(call.name) \(argsText) (\(ms) ms)  ← \(phrase)")
+                    if exec {
+                        switch await MacActions.run(call) {
+                        case .done(let r): print("   → \(r)")
+                        case .confirm(let q, _): print("   → (confirmation demandée) \(q)")
+                        }
+                    }
+                }
+                exit(0)
+            }
+            dispatchMain()
+        }
+        if args.contains("--test-projets") {
+            // Quel dossier et quel éditeur Jarvis choisirait, sans rien ouvrir.
+            MainActor.assumeIsolated {
+                for phrase in args.drop(while: { $0 != "--test-projets" }).dropFirst() {
+                    let parts = phrase.components(separatedBy: "|")
+                    let folder = Projects.find(parts[0])?.path.replacingOccurrences(of: NSHomeDirectory(), with: "~") ?? "INTROUVABLE"
+                    let editor = Projects.editor(named: parts.count > 1 ? parts[1] : nil)?.name ?? "aucun éditeur"
+                    print("\(folder.padding(toLength: 40, withPad: " ", startingAt: 0)) \(editor.padding(toLength: 20, withPad: " ", startingAt: 0)) ← \(phrase)")
+                }
+            }
+            return
+        }
         if let i = args.firstIndex(of: "--ouvrir"), i + 1 < args.count {
             // Ouvre vraiment l'application demandée, comme le ferait la commande vocale.
             if let name = AppLauncher.requestedName(in: args[i + 1]), let app = AppLauncher.find(name) {

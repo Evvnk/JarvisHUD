@@ -15,7 +15,15 @@ L'interface est une fenêtre flottante en **Liquid Glass** (macOS 26+), accompag
 - **Réveil mains libres** : « Hey Jarvis » (détecteur openWakeWord local) ou double claquement de doigts (classificateur de sons d'Apple). Raccourci clavier global **⌥⌘J**.
 - **Conversation à la voix** : enregistrement jusqu'au silence, transcription Whisper locale, réponse en streaming, voix synthétisée phrase par phrase pour répondre vite. On peut l'interrompre (« stop », « attends »).
 - **Mémoire** : « retiens que… », « oublie tout ». Les faits retenus et les derniers échanges restent dans un fichier sur le Mac.
-- **Ouvrir des applications** : « ouvre Safari », « lance le Terminal »… (il ouvre seulement, il ne ferme et ne modifie rien).
+- **Agir sur le Mac** :
+  - musique : « lance la dernière musique que j'ai écoutée », « joue Daft Punk », « c'est quoi ce titre ? » ;
+  - son et écran : volume, luminosité, mode sombre, verrouillage, capture d'écran ;
+  - alimentation et batterie : veille, redémarrage et extinction (**avec confirmation orale**), niveau de batterie ;
+  - ouvrir : un dossier, un site, une application, ou **un projet de code dans l'éditeur demandé** (« ouvre Lumen dans WebStorm ») ;
+  - organisation : minuteurs et alarmes, rappels, agenda du jour, notes ;
+  - **tes Raccourcis macOS**, par leur nom, pour ajouter n'importe quelle tâche sans code.
+
+  Le modèle choisit une action dans une liste fermée : il n'a jamais d'accès libre au terminal.
 - **Recherche web automatique** quand la question l'exige (météo, actualité, prix) : seule la requête part sur internet, la réponse est rédigée par le modèle local. Désactivable.
 - **Mode ChatGPT optionnel** : « passe en mode ChatGPT » fait répondre ChatGPT via [Codex](https://github.com/openai/codex), avec l'abonnement de l'utilisateur. Il est coupé par défaut et s'affiche clairement dans l'interface quand il est actif.
 - **Interface** :
@@ -33,6 +41,7 @@ L'interface est une fenêtre flottante en **Liquid Glass** (macOS 26+), accompag
             double claquement                          ▼
                                      Assistant ── commandes locales (apps, mémoire, mode)
                                          │
+                                         ├─► aiguillage (modèle local + outils) ─► MacActions ─► le Mac
                                          ├─► recherche web (si besoin)
                                          ├─► modèle local  : jarvis serve :8765 ─► MLX :8080 (Qwen3.5 9B)
                                          └─► mode cloud    : CodexBridge ─► ChatGPT
@@ -64,6 +73,7 @@ L'app native (Swift) gère le micro, l'interface et l'enchaînement. Les modèle
 | `Speaker.swift` | File de synthèse vocale, nettoyage du texte (markdown, liens, émojis) |
 | `Memory.swift` | Mémoire durable (`~/.openjarvis/memoire/jarvis.json`) |
 | `WebSearch.swift` | Décide si une question a besoin d'internet et lance la recherche |
+| `MacActions.swift` | Les actions sur le Mac (catalogue donné au modèle, exécution, confirmation), recherche de projets et d'éditeurs |
 | `AppLauncher.swift` | Trouve et ouvre une application installée (noms français, fautes de transcription) |
 | `HUDView.swift`, `CoreView.swift` | L'interface et le noyau animé (la Terre à anneaux) |
 | `Appearance.swift` | Réglages du verre et du mode clair/sombre |
@@ -121,6 +131,8 @@ swift build
 .build/debug/JarvisHUD --faces robot.png                                # expressions du robot
 .build/debug/JarvisHUD --test-reveil "hey jarvis" "jarvis est cool"     # mots de réveil
 .build/debug/JarvisHUD --test-apps "ouvre safari" "lance le terminal"   # ouverture d'apps
+.build/debug/JarvisHUD --action "joue Daft Punk" "monte le son"        # action choisie par le modèle (--exec pour l'exécuter)
+.build/debug/JarvisHUD --test-projets "lumen|webstorm"                 # projet et éditeur trouvés
 ```
 
 ## Vie privée

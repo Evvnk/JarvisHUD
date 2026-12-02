@@ -28,6 +28,12 @@
 	<true/>
 	<key>NSMicrophoneUsageDescription</key>
 	<string>Jarvis écoute en continu, uniquement sur ce Mac, pour reconnaître « Hey Jarvis » et le double claquement de doigts, puis votre question. Rien n’est enregistré ni envoyé sur internet.</string>
+	<key>NSAppleEventsUsageDescription</key>
+	<string>Jarvis pilote les apps que tu lui demandes (Musique, Notes, apparence du système…) quand tu lui parles.</string>
+	<key>NSRemindersFullAccessUsageDescription</key>
+	<string>Jarvis crée les rappels que tu lui dictes. Ils restent dans ton app Rappels.</string>
+	<key>NSCalendarsFullAccessUsageDescription</key>
+	<string>Jarvis lit ton agenda quand tu lui demandes ce que tu as de prévu.</string>
 	<key>NSSpeechRecognitionUsageDescription</key>
 	<string>Jarvis reconnaît « Hey Jarvis » directement sur ce Mac, sans rien envoyer sur internet.</string>
 </dict>
