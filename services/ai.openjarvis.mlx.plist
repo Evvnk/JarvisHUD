@@ -13,7 +13,7 @@
 	<string>Interactive</string>
 	<key>ProgramArguments</key>
 	<array>
-		<string>/Users/Evankouassi/.openjarvis/.venv/bin/python</string>
+		<string>__HOME__/.openjarvis/.venv/bin/python</string>
 		<string>-m</string>
 		<string>mlx_lm.server</string>
 		<string>--model</string>
@@ -28,9 +28,9 @@
 	<key>RunAtLoad</key>
 	<true/>
 	<key>StandardErrorPath</key>
-	<string>/Users/Evankouassi/.openjarvis/logs/mlx.log</string>
+	<string>__HOME__/.openjarvis/logs/mlx.log</string>
 	<key>StandardOutPath</key>
-	<string>/Users/Evankouassi/.openjarvis/logs/mlx.log</string>
+	<string>__HOME__/.openjarvis/logs/mlx.log</string>
 	<key>ThrottleInterval</key>
 	<integer>30</integer>
 </dict>

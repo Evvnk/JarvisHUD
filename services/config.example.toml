@@ -1,0 +1,22 @@
+# Configuration d'OpenJarvis pour Jarvis HUD : modèle MLX local, voix en français.
+# Copiée dans ~/.openjarvis/config.toml par install.sh (jamais écrasée si elle existe).
+
+[engine]
+default = "mlx"
+
+[intelligence]
+default_model = "mlx-community/Qwen3.5-9B-MLX-4bit"
+
+[agent]
+default_agent = "simple"
+
+[tools]
+enabled = ["web_search"]
+
+# Transcription 100 % locale, en français
+[speech]
+backend = "faster-whisper"
+model = "small"
+language = "fr"
+device = "mps"
+compute_type = "float16"

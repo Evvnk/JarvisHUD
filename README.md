@@ -83,19 +83,34 @@ L'app native (Swift) gère le micro, l'interface et l'enchaînement. Les modèle
 
 ## Installation
 
-Prérequis : un Mac Apple Silicon (16 Go de RAM conseillés pour le modèle 9B), Xcode ou les Command Line Tools, Python 3.
+Prérequis : un Mac Apple Silicon (16 Go de RAM conseillés pour le modèle 9B), macOS 14 ou plus récent (26+ pour le Liquid Glass), Xcode ou les Command Line Tools, Python 3 et environ 15 Go d'espace disque pour les modèles.
 
-1. **Les services** : installer OpenJarvis dans `~/.openjarvis/.venv` (avec `mlx-lm` et `piper-tts`), puis le serveur de voix et le détecteur de réveil dans leurs environnements virtuels. Les fichiers `.plist` de `services/` contiennent des chemins absolus vers le dossier personnel : **remplace le nom d'utilisateur par le tien**, copie-les dans `~/Library/LaunchAgents/`, puis :
-   ```bash
-   launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/ai.openjarvis.mlx.plist
-   ```
-   (même commande pour `serve`, `voix`, `reveil` et `hud`).
-2. **L'app** :
-   ```bash
-   ./build.sh
-   ```
-   Elle est compilée en mode release, empaquetée avec son icône Liquid Glass, signée (certificat « Apple Development » s'il existe, sinon signature locale) et installée dans `~/Applications/Jarvis.app`.
-3. Au premier lancement, autoriser le **micro** et la **reconnaissance vocale**.
+```bash
+git clone https://github.com/Evvnk/JarvisHUD.git
+cd JarvisHUD
+./install.sh
+```
+
+Le script fait tout, et ce qui existe déjà est conservé :
+
+1. installe **OpenJarvis** (cloné dans `~/.openjarvis/src`) avec MLX, Whisper et Piper, et crée `~/.openjarvis/config.toml` à partir de [`services/config.example.toml`](services/config.example.toml) ;
+2. télécharge la voix française **Piper « Tom »** ;
+3. crée les environnements du **serveur de voix** (mlx-audio) et du **détecteur « Hey Jarvis »** (openWakeWord) ;
+4. copie les scripts dans `~/.openjarvis/` ;
+5. compile l'app avec [`build.sh`](build.sh) : mode release, icône Liquid Glass, signature « Apple Development » si un certificat existe (sinon signature locale), installation dans `~/Applications/Jarvis.app` ;
+6. installe et démarre les 5 services `launchd`. Les fichiers de `services/*.plist` sont des modèles : `__HOME__` y est remplacé par ton dossier personnel.
+
+Au premier lancement, autorise le **micro** et la **reconnaissance vocale**. Le modèle Qwen3.5 9B (environ 5 Go) est téléchargé au premier démarrage du service MLX.
+
+Après une modification des scripts Python ou des services, `./install.sh --services` réinstalle seulement ceux-ci. Pour l'app seule : `./build.sh`.
+
+> L'installation automatique est récente : si une étape échoue chez toi (version de Python, dépendance d'OpenJarvis…), ouvre une *issue* avec le message d'erreur.
+
+#### Facultatif
+
+- **Mode ChatGPT** : installer [Codex](https://github.com/openai/codex) (`brew install codex`), puis `codex login`.
+- **Voix** : choisir Voxtral (expressive) ou Piper (légère) dans `~/.openjarvis/voix/voix.json`, puis `launchctl kickstart -k gui/$(id -u)/ai.openjarvis.voix`.
+- **Icône toujours visible** : si un gestionnaire de barre de menu (Bartender, Ice, Thaw…) masque l'icône de Jarvis, place-la dans sa section « visible ».
 
 ### Vérifier sans micro
 
@@ -114,3 +129,7 @@ swift build
 - Le script `services/jarvis` retire toutes les clés d'API cloud de son environnement : sans le mode ChatGPT, aucun basculement vers le cloud n'est possible.
 - Le mode ChatGPT n'utilise aucune clé stockée dans ce dépôt : c'est Codex qui gère sa propre connexion.
 - La mémoire reste dans `~/.openjarvis/` et ne quitte jamais le Mac (sauf la question envoyée à ChatGPT en mode cloud).
+
+## Licence
+
+[MIT](LICENSE) © 2026 Evvnk. Les modèles et bibliothèques utilisés (Qwen, Whisper, Voxtral, Piper, openWakeWord, OpenJarvis) gardent leurs propres licences.

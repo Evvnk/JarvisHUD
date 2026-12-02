@@ -4,11 +4,11 @@
 <dict>
   <key>Label</key><string>ai.openjarvis.reveil</string>
   <key>ProgramArguments</key>
-  <array><string>/Users/Evankouassi/.openjarvis/reveil/venv/bin/python</string><string>/Users/Evankouassi/.openjarvis/reveil/jarvis_reveil.py</string></array>
+  <array><string>__HOME__/.openjarvis/reveil/venv/bin/python</string><string>__HOME__/.openjarvis/reveil/jarvis_reveil.py</string></array>
   <key>RunAtLoad</key><true/>
   <key>KeepAlive</key><true/>
   <key>ThrottleInterval</key><integer>10</integer>
-  <key>StandardOutPath</key><string>/Users/Evankouassi/.openjarvis/logs/reveil.log</string>
-  <key>StandardErrorPath</key><string>/Users/Evankouassi/.openjarvis/logs/reveil.log</string>
+  <key>StandardOutPath</key><string>__HOME__/.openjarvis/logs/reveil.log</string>
+  <key>StandardErrorPath</key><string>__HOME__/.openjarvis/logs/reveil.log</string>
 </dict>
 </plist>

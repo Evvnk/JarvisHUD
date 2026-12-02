@@ -13,15 +13,15 @@
 	<string>Interactive</string>
 	<key>ProgramArguments</key>
 	<array>
-		<string>/Users/Evankouassi/Applications/Jarvis.app/Contents/MacOS/Jarvis</string>
+		<string>__HOME__/Applications/Jarvis.app/Contents/MacOS/Jarvis</string>
 		<string>--hidden</string>
 	</array>
 	<key>RunAtLoad</key>
 	<true/>
 	<key>StandardErrorPath</key>
-	<string>/Users/Evankouassi/.openjarvis/logs/hud.log</string>
+	<string>__HOME__/.openjarvis/logs/hud.log</string>
 	<key>StandardOutPath</key>
-	<string>/Users/Evankouassi/.openjarvis/logs/hud.log</string>
+	<string>__HOME__/.openjarvis/logs/hud.log</string>
 	<key>ThrottleInterval</key>
 	<integer>10</integer>
 </dict>
