@@ -41,6 +41,7 @@ final class Assistant: ObservableObject {
             if self.state == .thinking { self.state = .speaking }
         }
         MacActions.announce = { [weak self] message in self?.say(message) }
+        MusicHistory.start()
     }
 
     private func push(level v: Double) {
@@ -221,7 +222,13 @@ final class Assistant: ObservableObject {
                 // Aiguillage : si la phrase ressemble à une demande d'action, le modèle local
                 // (consigne courte, sans personnalité) décide s'il faut agir sur le Mac.
                 // Il s'arrête au premier mot de texte, donc une simple question ne coûte presque rien.
-                if MacActions.mayBeAction(text) { action = await firstLocalAction(MacActions.routerMessages(for: text)) }
+                if let quick = MacActions.quickAction(text) {
+                    action = quick
+                } else if MacActions.isRetry(text), let last = lastAction, Date().timeIntervalSince(last.at) < 600 {
+                    action = last.call                       // « réessaie », « ça n'a pas marché »…
+                } else if MacActions.mayBeAction(text) {
+                    action = await firstLocalAction(MacActions.routerMessages(for: text))
+                }
                 let chunks: AsyncThrowingStream<String, Error> = action != nil ? AsyncThrowingStream { $0.finish() } : source(messages)
                 for try await chunk in chunks {
                     if Task.isCancelled { return }
@@ -288,12 +295,16 @@ final class Assistant: ObservableObject {
 
     // MARK: - Actions sur le Mac
 
+    /// Dernière action exécutée, pour « réessaie » (valable dix minutes).
+    private var lastAction: (call: ToolCall, at: Date)?
+
     /// Action difficile à annuler, en attente d'un « oui » (valable une minute).
     private var pendingConfirmation: (perform: @MainActor () async -> String, asked: Date)?
 
     /// Exécute une action choisie par le modèle, puis le dit (ou demande confirmation).
     private func perform(_ call: ToolCall, user: String, index: Int) async {
         print("[\(Date())] Action : \(call.name) \(call.arguments)")
+        lastAction = (call, Date())
         switch await MacActions.run(call) {
         case .done(let reply):
             finishReply(reply, user: user, index: index)

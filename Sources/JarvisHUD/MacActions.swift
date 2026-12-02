@@ -97,8 +97,10 @@ enum MacActions {
         let system = """
         Tu es le module d'actions de Jarvis, l'assistant vocal d'un Mac. \
         Nous sommes le \(f.string(from: Date())) (\(iso.string(from: Date()))). \
-        Si la demande correspond à un de tes outils, appelle cet outil avec les bons paramètres, sans rien écrire. \
-        Sinon, réponds uniquement : NON.
+        Si l'utilisateur te demande clairement de faire une chose que permet un de tes outils, appelle cet outil \
+        avec les bons paramètres, sans rien écrire. Si la phrase est une question générale, une remarque, \
+        une plainte, un reproche ou n'est pas claire, réponds uniquement : NON. \
+        Une question sur l'état du Mac (titre en cours, volume, batterie, agenda, minuteur) se traite avec l'outil.
         """
         return [ChatMessage(role: "system", content: system), ChatMessage(role: "user", content: text)]
     }
@@ -144,7 +146,10 @@ enum MacActions {
             let p = r.components(separatedBy: "|")
             return "C'est \(p[0]), de \(p[1])."
         case "jouer":
-            guard let q = call.string("recherche") else { return await resume() }
+            guard let raw = call.string("recherche") else { return await resume() }
+            // « ma playlist Gospel », « l'album Discovery », « la chanson X » → le nom seul.
+            let q = raw.replacingOccurrences(of: #"^(ma |mes |la |le |l'|les |une |un )?(playlist|liste de lecture|album|chanson|morceau|titre|musique|artiste|son)s?( de| du| des)?\s+"#,
+                                             with: "", options: [.regularExpression, .caseInsensitive])
             let safe = q.replacingOccurrences(of: "\"", with: "")
             let r = await osa("""
             tell application "Music"
@@ -158,8 +163,12 @@ enum MacActions {
                 return "titre"
             end tell
             """)
+            if r == "playlist" || r == "titre" {
+                try? await Task.sleep(nanoseconds: 800_000_000)
+                if !(await isPlaying()) { return "Musique n'a pas réussi à lancer « \(q) ». Le morceau est peut-être indisponible hors connexion." }
+            }
             switch r {
-            case "playlist": return "C'est parti pour ta playlist \(q)."
+            case "playlist": return await nowPlaying(prefix: "C'est parti pour ta playlist \(q)")
             case "titre": return await nowPlaying(prefix: "C'est parti")
             default: return "Je ne trouve pas « \(q) » dans ta bibliothèque Musique."
             }
@@ -168,17 +177,88 @@ enum MacActions {
         }
     }
 
-    /// Relance la dernière musique écoutée (Musique reprend là où elle s'était arrêtée).
+    /// Relance la dernière musique écoutée, en trois essais :
+    /// 1. reprendre ce que Musique a en cours (ou en pause) ;
+    /// 2. le dernier morceau noté par le carnet d'écoute de Jarvis, dans sa playlist ;
+    /// 3. le morceau de la bibliothèque joué le plus récemment.
     private static func resume() async -> String {
-        guard await osa(#"tell application "Music" to play"#) != nil else {
+        let first = await osa("""
+        tell application "Music"
+            if player state is not playing then
+                try
+                    play
+                end try
+                delay 0.8
+            end if
+            if player state is playing then return "ok"
+            return "arret"
+        end tell
+        """)
+        guard let first else {
             return "Je n'arrive pas à piloter l'app Musique. Autorise Jarvis dans Réglages Système, Confidentialité, Automatisation."
         }
-        return await nowPlaying(prefix: "Je relance ta musique")
+        if first == "ok" { return await nowPlaying(prefix: "Je relance ta musique") }
+
+        // Le dernier morceau noté par Jarvis : rejoué dans sa playlist si possible.
+        if let entry = MusicHistory.last {
+            func esc(_ x: String) -> String { x.replacingOccurrences(of: "\\", with: "").replacingOccurrences(of: "\"", with: "\\\"") }
+            let r = await osa("""
+            tell application "Music"
+                set n to "\(esc(entry.title))"
+                try
+                    set p to playlist "\(esc(entry.playlist ?? ""))"
+                    set found to (tracks of p whose name is n)
+                    if found is not {} then
+                        play item 1 of found
+                    else
+                        play p
+                    end if
+                on error
+                    set found to (search library playlist 1 for n only songs)
+                    if found is {} then return "rien"
+                    play item 1 of found
+                end try
+                delay 0.6
+                if player state is playing then return "ok"
+                return "arret"
+            end tell
+            """)
+            if r == "ok" { return await nowPlaying(prefix: "Je relance ta dernière écoute") }
+            print("[\(Date())] Carnet d'écoute : impossible de rejouer « \(entry.title) » (\(r ?? "erreur"))")
+        }
+
+        let last = await osa("""
+        tell application "Music"
+            set dates to played date of every track of library playlist 1
+            set best to 0
+            set bestDate to missing value
+            repeat with i from 1 to count of dates
+                set d to item i of dates
+                if d is not missing value then
+                    if bestDate is missing value or d > bestDate then
+                        set bestDate to d
+                        set best to i
+                    end if
+                end if
+            end repeat
+            if best is 0 then return "vide"
+            play track best of library playlist 1
+            delay 0.5
+            if player state is playing then return "ok"
+            return "arret"
+        end tell
+        """)
+        if last == "ok" { return await nowPlaying(prefix: "Je relance ta musique") }
+        return "Je ne trouve pas ta dernière écoute dans Musique. Dis-moi un titre, un artiste ou une playlist à jouer."
+    }
+
+    private static func isPlaying() async -> Bool {
+        await osa(#"tell application "Music" to return player state is playing"#) == "true"
     }
 
     private static func nowPlaying(prefix: String) async -> String {
         try? await Task.sleep(nanoseconds: 400_000_000)
-        let r = await osa(#"tell application "Music" to return (name of current track) & "|" & (artist of current track)"#)
+        let r = await osa(#"tell application "Music" to if player state is playing then return (name of current track) & "|" & (artist of current track)"#)
         guard let r, r.contains("|") else { return prefix + "." }
         let p = r.components(separatedBy: "|")
         return p[1].isEmpty ? "\(prefix) : \(p[0])." : "\(prefix) : \(p[0]), de \(p[1])."
@@ -654,9 +734,61 @@ extension MacActions {
         actionWords.firstMatch(in: text, range: NSRange(text.startIndex..., in: text)) != nil
     }
 
+    /// Questions évidentes traitées sans modèle : « c'est quoi ce titre ? », « qu'est-ce qui joue ? »…
+    nonisolated static func quickAction(_ text: String) -> ToolCall? {
+        let t = text.lowercased()
+        if t.count < 70, t.range(of: #"(c'est quoi|quel est|qu'est-ce que c'est|c'est qui).{0,12}(ce|cette|le|la) (titre|son|musique|chanson|morceau)|qu'est-ce qui (joue|passe)|qui chante"#,
+                                 options: .regularExpression) != nil {
+            return ToolCall(name: "musique", json: #"{"action":"titre_en_cours"}"#)
+        }
+        return nil
+    }
+
+    /// « Réessaie », « recommence », « ça n'a pas marché », « tu ne l'as pas lancé »… : refaire la dernière action.
+    nonisolated static func isRetry(_ text: String) -> Bool {
+        let t = text.lowercased()
+        return t.count < 90 && t.range(of: #"(r[ée]?essa[iy]|recommence|refais|encore une fois|une autre fois|(ça|ca|cela) (n'a pas|a pas|ne) march|(ça|ca) marche pas|tu (ne l'as|l'as|n'as|as) pas\b|rien ne (se passe|joue|marche)|il ne se passe rien)"#,
+                                options: .regularExpression) != nil
+    }
+
     /// Vrai si « ouvre … » vise plus qu'une application (musique, projet, dossier, site…).
     nonisolated static func isRicherRequest(_ name: String) -> Bool {
         name.range(of: #"(musique|chanson|morceau|titre|playlist|album|projet|dossier|site|raccourci|minuteur|alarme|rappel|note|capture|\bdans\b|\bsur\b|\bavec\b)"#,
                    options: [.regularExpression, .caseInsensitive]) != nil
+    }
+}
+
+// MARK: - Carnet d'écoute
+
+/// Musique n'expose pas son historique d'écoute (catalogue Apple Music) aux autres apps, mais elle
+/// annonce chaque changement de morceau. Jarvis note donc lui-même le dernier morceau joué et sa
+/// playlist, pour pouvoir les relancer plus tard.
+@MainActor
+enum MusicHistory {
+    struct Entry: Codable { let title: String; let artist: String; let playlist: String?; let date: Date }
+
+    private static let key = "lastMusic"
+    private static var observer: NSObjectProtocol?
+
+    static var last: Entry? {
+        guard let data = UserDefaults.standard.data(forKey: key) else { return nil }
+        return try? JSONDecoder().decode(Entry.self, from: data)
+    }
+
+    static func start() {
+        guard observer == nil else { return }
+        observer = DistributedNotificationCenter.default().addObserver(
+            forName: NSNotification.Name("com.apple.Music.playerInfo"), object: nil, queue: .main) { note in
+            let info = note.userInfo ?? [:]
+            guard info["Player State"] as? String == "Playing", let title = info["Name"] as? String else { return }
+            let artist = info["Artist"] as? String ?? ""
+            Task { @MainActor in
+                // Musique tourne déjà : on peut lui demander dans quelle playlist on est.
+                let playlist = await MacActions.osa(#"tell application "Music" to return name of current playlist"#)
+                let entry = Entry(title: title, artist: artist, playlist: playlist, date: Date())
+                if let data = try? JSONEncoder().encode(entry) { UserDefaults.standard.set(data, forKey: key) }
+                print("[\(Date())] Écoute notée : \(title) — \(artist) (\(playlist ?? "sans playlist"))")
+            }
+        }
     }
 }

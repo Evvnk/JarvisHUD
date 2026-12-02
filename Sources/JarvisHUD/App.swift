@@ -58,12 +58,12 @@ enum JarvisMain {
             Task { @MainActor in
                 for phrase in phrases {
                     let t = Date()
-                    var call: ToolCall?, text = ""
-                    do {
+                    var call: ToolCall? = MacActions.quickAction(phrase), text = ""
+                    if call == nil { do {
                         for try await e in JarvisAPI.stream(MacActions.routerMessages(for: phrase), tools: MacActions.tools) {
                             switch e { case .tool(let c): call = call ?? c; case .text(let s): text += s }
                         }
-                    } catch { print("ÉCHEC : \(error.localizedDescription)") }
+                    } catch { print("ÉCHEC : \(error.localizedDescription)") } }
                     let ms = Int(Date().timeIntervalSince(t) * 1000)
                     guard let call else { print("— (\(ms) ms) texte : \(text.prefix(80))  ← \(phrase)"); continue }
                     let argsText = (try? JSONSerialization.data(withJSONObject: call.arguments, options: [.sortedKeys]))
