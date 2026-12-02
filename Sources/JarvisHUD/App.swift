@@ -10,6 +10,16 @@ import UserNotifications
 enum JarvisMain {
     static func main() {
         let args = CommandLine.arguments
+        if let i = args.firstIndex(of: "--logo-terre"), i + 1 < args.count {
+            MainActor.assumeIsolated {
+                let dir = args[i + 1]
+                Snapshot.saveLayer(EarthLogo.preview, to: dir + "/apercu.png")
+                Snapshot.saveLayer(ZStack { EarthLogo.holograms; EarthLogo.ring(front: false) }, to: dir + "/arriere.png")
+                Snapshot.saveLayer(EarthLogo.earth, to: dir + "/terre.png")
+                Snapshot.saveLayer(EarthLogo.ring(front: true), to: dir + "/avant.png")
+            }
+            return
+        }
         if let i = args.firstIndex(of: "--icon-layers"), i + 1 < args.count {
             MainActor.assumeIsolated {
                 Snapshot.saveLayer(IconLayers.head, to: args[i + 1] + "/tete.png")
