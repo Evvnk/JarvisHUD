@@ -59,6 +59,7 @@ enum JarvisMain {
                 for phrase in phrases {
                     let t = Date()
                     var call: ToolCall? = MacActions.quickAction(phrase), text = ""
+                    if call == nil { call = await MusicQuick.action(for: phrase) }
                     if call == nil { do {
                         for try await e in JarvisAPI.stream(MacActions.routerMessages(for: phrase), tools: MacActions.tools) {
                             switch e { case .tool(let c): call = call ?? c; case .text(let s): text += s }
@@ -75,6 +76,67 @@ enum JarvisMain {
                         case .confirm(let q, _): print("   → (confirmation demandée) \(q)")
                         }
                     }
+                }
+                exit(0)
+            }
+            dispatchMain()
+        }
+        if args.contains("--musique-choix") {
+            // Ce que le modèle comprend et ce que Jarvis jouerait, sans rien lancer.
+            let phrases = args.drop(while: { $0 != "--musique-choix" }).dropFirst()
+            Task { @MainActor in
+                guard let lib = await MusicLibrary.load() else { print("Bibliothèque illisible"); exit(1) }
+                print("\(lib.tracks.count) morceaux, playlists : \(lib.playlists)")
+                for phrase in phrases {
+                    var call: ToolCall? = await MusicQuick.action(for: phrase)
+                    if call == nil {
+                        for try await e in JarvisAPI.stream(MacActions.routerMessages(for: phrase), tools: MacActions.tools) {
+                            if case .tool(let c) = e { call = call ?? c }
+                        }
+                    }
+                    guard let call, call.name == "musique" else { print("— \(call?.name ?? "aucune action")  ← \(phrase)"); continue }
+                    let args = call.arguments.map { "\($0.key)=\($0.value)" }.sorted().joined(separator: " ")
+                    let latest = call.string("action") == "reprendre" || ["true", "1"].contains(call.string("derniere") ?? "")
+                    let choice = MusicPicker.choose(title: call.string("titre"), artist: call.string("artiste"), album: call.string("album"),
+                                                    playlist: call.string("playlist"), query: call.string("recherche"), latest: latest, in: lib)
+                    let what: String
+                    switch choice {
+                    case .playlist(let p): what = "PLAYLIST « \(p) »"
+                    case .track(let t, let r): what = "MORCEAU « \(t.name) » — \(t.artist)\(r.isEmpty ? "" : " (\(r))")"
+                    case .none(let why): what = "RIEN : \(why)"
+                    }
+                    print("[\(args)]\n   → \(what)   ← \(phrase)")
+                }
+                exit(0)
+            }
+            dispatchMain()
+        }
+        if args.contains("--musique-diag") {
+            // Playlists (nom, type, nombre de morceaux) et recherche d'artistes, sans rien jouer.
+            let artists = args.drop(while: { $0 != "--musique-diag" }).dropFirst()
+            Task { @MainActor in
+                let pl = await MacActions.osa("""
+                tell application "Music"
+                    set out to ""
+                    repeat with p in (every playlist)
+                        set out to out & (name of p) & " | " & (class of p as text) & " | " & (count of tracks of p) & linefeed
+                    end repeat
+                    return out
+                end tell
+                """)
+                print("PLAYLISTS :\n\(pl ?? "erreur")")
+                for a in artists {
+                    let r = await MacActions.osa("""
+                    tell application "Music"
+                        set found to (every track of library playlist 1 whose artist contains "\(a)")
+                        set out to "" & (count of found) & " morceaux"
+                        repeat with t in found
+                            set out to out & linefeed & "  " & (name of t) & " — " & (artist of t)
+                        end repeat
+                        return out
+                    end tell
+                    """)
+                    print("ARTISTE « \(a) » : \(r ?? "erreur")")
                 }
                 exit(0)
             }

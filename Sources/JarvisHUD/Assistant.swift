@@ -224,8 +224,12 @@ final class Assistant: ObservableObject {
                 // Il s'arrête au premier mot de texte, donc une simple question ne coûte presque rien.
                 if let quick = MacActions.quickAction(text) {
                     action = quick
+                } else if let fixed = MacActions.correction(text), let last = lastAction, Date().timeIntervalSince(last.at) < 300 {
+                    action = last.call.correcting(with: fixed)   // « non, c'est Himra »
                 } else if MacActions.isRetry(text), let last = lastAction, Date().timeIntervalSince(last.at) < 600 {
                     action = last.call                       // « réessaie », « ça n'a pas marché »…
+                } else if let music = await MusicQuick.action(for: text) {
+                    action = music                               // « la dernière de X », « ma playlist X »…
                 } else if MacActions.mayBeAction(text) {
                     action = await firstLocalAction(MacActions.routerMessages(for: text))
                 }

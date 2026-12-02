@@ -6,6 +6,23 @@ struct ToolCall {
     let name: String
     let arguments: [String: Any]
 
+    init(name: String, arguments: [String: Any]) {
+        self.name = name
+        self.arguments = arguments
+    }
+
+    /// Même action, avec la valeur principale remplacée (« non, c'est Himra »).
+    func correcting(with value: String) -> ToolCall {
+        var args = arguments
+        let main = ["artiste", "titre", "playlist", "album", "recherche", "nom", "projet", "cible", "texte"]
+        if let k = main.first(where: { string($0) != nil }) { args[k] = value } else { args["recherche"] = value }
+        if name == "raccourci", args["nom"] != nil, value.split(separator: " ").count <= 3 {
+            // « Lance du Imra » pris pour un raccourci : la correction vise sûrement un artiste.
+            return ToolCall(name: "musique", arguments: ["action": "jouer", "artiste": value])
+        }
+        return ToolCall(name: name, arguments: args)
+    }
+
     init(name: String, json: String) {
         self.name = name
         let data = json.data(using: .utf8) ?? Data()
@@ -48,9 +65,14 @@ enum MacActions {
     // MARK: - Catalogue donné au modèle
 
     static let tools: [[String: Any]] = [
-        tool("musique", "Contrôle la musique dans l'app Musique : reprendre la dernière musique écoutée, pause, titre suivant ou précédent, dire ce qui joue, ou jouer un titre, un artiste, un album ou une playlist de la bibliothèque.",
-             ["action": enumProp(["reprendre", "pause", "suivant", "precedent", "titre_en_cours", "jouer"], "reprendre = relancer la dernière musique écoutée"),
-              "recherche": prop("string", "Pour action=jouer : titre, artiste, album ou playlist")], required: ["action"]),
+        tool("musique", "Contrôle la musique dans l'app Musique. « Lance du X », « mets X », « joue X » où X est un chanteur ou un groupe = action jouer avec artiste X. « Relance ma musique » sans autre précision = action reprendre.",
+             ["action": enumProp(["reprendre", "pause", "suivant", "precedent", "titre_en_cours", "jouer"],
+                                 "reprendre = relancer la musique en cours ou la dernière écoutée ; jouer = jouer ce que l'utilisateur nomme"),
+              "artiste": prop("string", "Chanteur ou groupe demandé, tel que dit (vide sinon)"),
+              "titre": prop("string", "Titre du morceau demandé (vide sinon)"),
+              "album": prop("string", "Album demandé (vide sinon)"),
+              "playlist": prop("string", "Nom de la playlist demandée, sans le mot playlist (vide sinon)"),
+              "derniere": prop("boolean", "true si l'utilisateur veut le morceau qu'il a écouté en dernier")], required: ["action"]),
         tool("volume", "Règle le volume du son du Mac.",
              ["action": enumProp(["regler", "monter", "baisser", "couper", "retablir", "lire"], nil),
               "niveau": prop("integer", "Volume voulu de 0 à 100 pour action=regler")], required: ["action"]),
@@ -82,7 +104,7 @@ enum MacActions {
              ["jour": enumProp(["aujourd_hui", "demain"], nil)], required: ["jour"]),
         tool("note", "Crée une note dans l'app Notes.",
              ["texte": prop("string", "Contenu de la note"), "titre": prop("string", "Titre court (facultatif)")], required: ["texte"]),
-        tool("raccourci", "Lance un des Raccourcis macOS de l'utilisateur par son nom (par exemple « Mode travail », « Ne pas déranger »).",
+        tool("raccourci", "Lance un des Raccourcis macOS de l'utilisateur par son nom. Seulement si l'utilisateur dit le mot « raccourci ».",
              ["nom": prop("string", "Nom du raccourci")], required: ["nom"]),
     ]
 
@@ -146,34 +168,42 @@ enum MacActions {
             let p = r.components(separatedBy: "|")
             return "C'est \(p[0]), de \(p[1])."
         case "jouer":
-            guard let raw = call.string("recherche") else { return await resume() }
-            // « ma playlist Gospel », « l'album Discovery », « la chanson X » → le nom seul.
-            let q = raw.replacingOccurrences(of: #"^(ma |mes |la |le |l'|les |une |un )?(playlist|liste de lecture|album|chanson|morceau|titre|musique|artiste|son)s?( de| du| des)?\s+"#,
-                                             with: "", options: [.regularExpression, .caseInsensitive])
-            let safe = q.replacingOccurrences(of: "\"", with: "")
-            let r = await osa("""
-            tell application "Music"
-                try
-                    play playlist "\(safe)"
-                    return "playlist"
-                end try
-                set found to (search library playlist 1 for "\(safe)")
-                if found is {} then return "rien"
-                play item 1 of found
-                return "titre"
-            end tell
-            """)
-            if r == "playlist" || r == "titre" {
-                try? await Task.sleep(nanoseconds: 800_000_000)
-                if !(await isPlaying()) { return "Musique n'a pas réussi à lancer « \(q) ». Le morceau est peut-être indisponible hors connexion." }
-            }
-            switch r {
-            case "playlist": return await nowPlaying(prefix: "C'est parti pour ta playlist \(q)")
-            case "titre": return await nowPlaying(prefix: "C'est parti")
-            default: return "Je ne trouve pas « \(q) » dans ta bibliothèque Musique."
-            }
+            return await play(call)
         default:
+            // « Relance la dernière de Døpelym » : reprendre, mais pour un artiste ou une playlist précis.
+            if ["artiste", "titre", "album", "playlist", "recherche"].contains(where: { call.string($0) != nil }) {
+                return await play(call, latest: true)
+            }
             return await resume()
+        }
+    }
+
+    /// Joue ce que l'utilisateur nomme, retrouvé dans la bibliothèque (noms approximatifs acceptés).
+    private static func play(_ call: ToolCall, latest: Bool = false) async -> String {
+        guard let lib = await MusicLibrary.load() else {
+            return "Je n'arrive pas à lire ta bibliothèque Musique. Autorise Jarvis dans Réglages Système, Confidentialité, Automatisation."
+        }
+        let wantsLatest = latest || ["true", "1", "oui"].contains(call.string("derniere")?.lowercased() ?? "")
+        let choice = MusicPicker.choose(title: call.string("titre"), artist: call.string("artiste"), album: call.string("album"),
+                                        playlist: call.string("playlist"), query: call.string("recherche"),
+                                        latest: wantsLatest, in: lib)
+        switch choice {
+        case .none(let why):
+            return why
+        case .playlist(let name):
+            let shown = name.trimmingCharacters(in: .whitespaces)
+            guard await MusicLibrary.play(playlist: name) else { return "Musique n'a pas réussi à lancer ta playlist \(shown)." }
+            return await nowPlaying(prefix: "C'est parti pour ta playlist \(shown)")
+        case .track(let track, let reason):
+            guard await MusicLibrary.play(track) else {
+                return "Musique n'a pas réussi à lancer \(track.name). Le morceau est peut-être indisponible."
+            }
+            let who = track.artist.isEmpty ? "" : ", de \(track.artist)"
+            switch reason {
+            case "ta dernière écoute": return "Je relance ta dernière écoute : \(track.name)\(who)."
+            case "pas d'écoute notée": return "Je n'ai pas noté ta dernière écoute, alors je te mets \(track.name)\(who)."
+            default: return "C'est parti : \(track.name)\(who)."
+            }
         }
     }
 
@@ -580,18 +610,21 @@ enum MacActions {
     /// Lance un programme système et renvoie sa sortie (nil s'il échoue).
     nonisolated static func run(_ path: String, _ args: [String]) async -> String? {
         await withCheckedContinuation { c in
-            let p = Process()
-            p.executableURL = URL(fileURLWithPath: path)
-            p.arguments = args
-            let out = Pipe()
-            p.standardOutput = out
-            p.standardError = Pipe()
-            p.terminationHandler = { proc in
+            // La sortie est lue pendant que le programme tourne : au-delà de 64 Ko (toute la
+            // bibliothèque Musique, par exemple), attendre la fin avant de lire bloquerait les deux.
+            DispatchQueue.global(qos: .userInitiated).async {
+                let p = Process()
+                p.executableURL = URL(fileURLWithPath: path)
+                p.arguments = args
+                let out = Pipe()
+                p.standardOutput = out
+                p.standardError = FileHandle.nullDevice
+                do { try p.run() } catch { c.resume(returning: nil); return }
                 let data = out.fileHandleForReading.readDataToEndOfFile()
+                p.waitUntilExit()
                 let s = String(decoding: data, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
-                c.resume(returning: proc.terminationStatus == 0 ? s : nil)
+                c.resume(returning: p.terminationStatus == 0 ? s : nil)
             }
-            do { try p.run() } catch { c.resume(returning: nil) }
         }
     }
 
@@ -744,6 +777,23 @@ extension MacActions {
         return nil
     }
 
+    /// « Non, c'est Himra », « je voulais dire Gospel » → la valeur corrigée.
+    nonisolated static func correction(_ text: String) -> String? {
+        let t = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard t.count < 60,
+              let r = t.range(of: #"^(?:non|nan|pas ça|non non)?[ ,.!]*(?:c'est|plutôt|je voulais dire|j'ai dit|je parlais de)\s+(.+?)[ .!?]*$"#,
+                              options: [.regularExpression, .caseInsensitive]),
+              t.lowercased().hasPrefix("non") || t.lowercased().hasPrefix("nan") || t.lowercased().hasPrefix("je voulais")
+                || t.lowercased().hasPrefix("plutôt") || t.lowercased().hasPrefix("j'ai dit") else { return nil }
+        let whole = String(t[r])
+        guard let m = whole.range(of: #"(?:c'est|plutôt|je voulais dire|j'ai dit|je parlais de)\s+(.+?)[ .!?]*$"#,
+                                  options: [.regularExpression, .caseInsensitive]) else { return nil }
+        let tail = String(whole[m]).replacingOccurrences(of: #"^(?:c'est|plutôt|je voulais dire|j'ai dit|je parlais de)\s+"#,
+                                                          with: "", options: [.regularExpression, .caseInsensitive])
+        let value = tail.trimmingCharacters(in: CharacterSet(charactersIn: " .!?"))
+        return value.isEmpty ? nil : value
+    }
+
     /// « Réessaie », « recommence », « ça n'a pas marché », « tu ne l'as pas lancé »… : refaire la dernière action.
     nonisolated static func isRetry(_ text: String) -> Bool {
         let t = text.lowercased()
@@ -755,40 +805,5 @@ extension MacActions {
     nonisolated static func isRicherRequest(_ name: String) -> Bool {
         name.range(of: #"(musique|chanson|morceau|titre|playlist|album|projet|dossier|site|raccourci|minuteur|alarme|rappel|note|capture|\bdans\b|\bsur\b|\bavec\b)"#,
                    options: [.regularExpression, .caseInsensitive]) != nil
-    }
-}
-
-// MARK: - Carnet d'écoute
-
-/// Musique n'expose pas son historique d'écoute (catalogue Apple Music) aux autres apps, mais elle
-/// annonce chaque changement de morceau. Jarvis note donc lui-même le dernier morceau joué et sa
-/// playlist, pour pouvoir les relancer plus tard.
-@MainActor
-enum MusicHistory {
-    struct Entry: Codable { let title: String; let artist: String; let playlist: String?; let date: Date }
-
-    private static let key = "lastMusic"
-    private static var observer: NSObjectProtocol?
-
-    static var last: Entry? {
-        guard let data = UserDefaults.standard.data(forKey: key) else { return nil }
-        return try? JSONDecoder().decode(Entry.self, from: data)
-    }
-
-    static func start() {
-        guard observer == nil else { return }
-        observer = DistributedNotificationCenter.default().addObserver(
-            forName: NSNotification.Name("com.apple.Music.playerInfo"), object: nil, queue: .main) { note in
-            let info = note.userInfo ?? [:]
-            guard info["Player State"] as? String == "Playing", let title = info["Name"] as? String else { return }
-            let artist = info["Artist"] as? String ?? ""
-            Task { @MainActor in
-                // Musique tourne déjà : on peut lui demander dans quelle playlist on est.
-                let playlist = await MacActions.osa(#"tell application "Music" to return name of current playlist"#)
-                let entry = Entry(title: title, artist: artist, playlist: playlist, date: Date())
-                if let data = try? JSONEncoder().encode(entry) { UserDefaults.standard.set(data, forKey: key) }
-                print("[\(Date())] Écoute notée : \(title) — \(artist) (\(playlist ?? "sans playlist"))")
-            }
-        }
     }
 }
