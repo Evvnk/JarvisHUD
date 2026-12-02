@@ -138,7 +138,8 @@ enum JarvisMain {
             return
         }
         if let i = args.firstIndex(of: "--snapshot"), i + 1 < args.count {
-            MainActor.assumeIsolated { Snapshot.render(to: args[i + 1], stateName: args.dropFirst(i + 2).first) }
+            MainActor.assumeIsolated { Snapshot.render(to: args[i + 1], stateName: args.dropFirst(i + 2).first,
+                                                       dark: args.contains("sombre"), frost: args.last.flatMap(Double.init)) }
             return
         }
         if let i = args.firstIndex(of: "--selftest"), i + 1 < args.count {
@@ -155,6 +156,10 @@ enum JarvisMain {
 
 /// Fenêtre sans bordure, translucide, au-dessus des autres.
 final class HUDWindow: NSWindow {
+    private var glassView: NSView?
+    private var bag = Set<AnyCancellable>()
+    private var appearanceWatch: NSKeyValueObservation?
+
     init<V: View>(root: V) {
         super.init(contentRect: NSRect(x: 0, y: 0, width: 980, height: 660),
                    styleMask: [.borderless, .fullSizeContentView],
@@ -166,9 +171,42 @@ final class HUDWindow: NSWindow {
         isMovableByWindowBackground = true
         collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary]
         let host = NSHostingView(rootView: root)
-        host.frame = NSRect(x: 0, y: 0, width: 980, height: 660)
-        contentView = host
+        let frame = NSRect(x: 0, y: 0, width: 980, height: 660)
+        host.frame = frame
+        if #available(macOS 26.0, *) {
+            // Verre Liquid Glass « clair », comme les widgets du bureau : un voile neutre
+            // (blanc en clair, anthracite en sombre) dont l'opacité suit le curseur.
+            let glass = NSGlassEffectView(frame: frame)
+            glass.style = .clear
+            glass.cornerRadius = 34
+            glass.contentView = host
+            contentView = glass
+            glassView = glass
+        } else {
+            contentView = host
+        }
         center()
+
+        MainActor.assumeIsolated {
+            let style = GlassStyle.shared
+            style.$mode.combineLatest(style.$frost)
+                .receive(on: RunLoop.main)
+                .sink { [weak self] _, _ in MainActor.assumeIsolated { self?.applyStyle() } }
+                .store(in: &bag)
+        }
+        // En mode Auto, suivre le passage clair ↔ sombre de macOS.
+        appearanceWatch = observe(\.effectiveAppearance) { win, _ in
+            DispatchQueue.main.async { MainActor.assumeIsolated { win.applyStyle() } }
+        }
+    }
+
+    @MainActor func applyStyle() {
+        let style = GlassStyle.shared
+        if appearance?.name != style.mode.nsAppearance?.name { appearance = style.mode.nsAppearance }
+        let dark = effectiveAppearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua
+        if #available(macOS 26.0, *), let glass = glassView as? NSGlassEffectView {
+            glass.tintColor = style.tint(dark: dark)
+        }
     }
 
     override var canBecomeKey: Bool { true }
@@ -204,12 +242,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
         }
         assistant.$state.sink { [weak self] state in self?.updateIcon(state) }.store(in: &cancellables)
 
-        // Le petit visage dans la notch ; un clic dessus ouvre le HUD.
+        // Le petit compagnon flottant ; un clic dessus ouvre Jarvis.
         companion = NotchCompanion(assistant: assistant, menu: appMenu) { [weak self] in self?.summon() }
         assistant.$cloud.sink { [weak self] on in self?.cloudItem?.state = on ? .on : .off }.store(in: &cancellables)
         companion?.$alwaysVisible.sink { [weak self] on in self?.companionItem?.state = on ? .on : .off }.store(in: &cancellables)
 
-        // Réveil : « Hey Jarvis » ou double claquement → salutation puis écoute, dans la notch.
+        // Réveil : « Hey Jarvis » ou double claquement → salutation puis écoute.
         wake.onWake = { [weak self] _ in self?.assistant.wakeUp() }
         wake.onBarge = { [weak self] resume in
             guard let self, self.assistant.state == .speaking else { return }
@@ -240,7 +278,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
         return true
     }
 
-    /// Raccourci, « Hey Jarvis » ou claquements : tout se passe dans la notch, sans ouvrir le HUD.
+    /// Raccourci, « Hey Jarvis » ou claquements : démarrer l'écoute sans ouvrir le HUD.
     func summon() {
         assistant.toggleListening()
     }
@@ -277,9 +315,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
         menu.addItem(withTitle: "Afficher le HUD de Jarvis", action: #selector(menuShow), keyEquivalent: "").target = self
         menu.addItem(withTitle: "Parler (⌥⌘J)", action: #selector(menuTalk), keyEquivalent: "").target = self
         menu.addItem(.separator())
+        // Apparence et curseur du verre, directement dans le menu (comme le Centre de contrôle).
+        let looks = NSMenuItem()
+        let controls = NSHostingView(rootView: AppearanceControls(compact: true))
+        controls.frame = NSRect(origin: .zero, size: controls.fittingSize)
+        looks.view = controls
+        menu.addItem(looks)
+        menu.addItem(.separator())
         cloudItem = menu.addItem(withTitle: "Répondre avec ChatGPT (cloud)", action: #selector(menuCloud), keyEquivalent: "")
         cloudItem?.target = self
-        companionItem = menu.addItem(withTitle: "Visage toujours visible dans la notch", action: #selector(menuCompanion), keyEquivalent: "")
+        companionItem = menu.addItem(withTitle: "Compagnon toujours visible", action: #selector(menuCompanion), keyEquivalent: "")
         companionItem?.target = self
         menu.addItem(.separator())
         voiceWakeItem = menu.addItem(withTitle: "Réveil par « Hey Jarvis »", action: #selector(menuVoiceWake), keyEquivalent: "")
@@ -385,7 +430,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
 /// `Jarvis --snapshot fichier.png [état]` : capture du HUD sans fenêtre ni permission.
 @MainActor
 enum Snapshot {
-    static func render(to path: String, stateName: String?) {
+    static func render(to path: String, stateName: String?, dark: Bool = true, frost: Double? = nil) {
+        if let frost { GlassStyle.shared.frost = frost }
         let assistant = Assistant()
         let states: [String: AssistantState] = ["idle": .idle, "listening": .listening, "thinking": .thinking,
                                                  "speaking": .speaking, "offline": .offline]
@@ -409,10 +455,20 @@ enum Snapshot {
         telemetry.mlxOnline = true
         telemetry.apiOnline = true
 
-        save(HUDView(assistant: assistant, telemetry: telemetry, snapshot: true), scale: 2, to: path)
+        // Faux fond d'écran coloré derrière, pour juger la transparence du verre.
+        let scene = ZStack {
+            LinearGradient(colors: [Color(red: 0.95, green: 0.55, blue: 0.35), Color(red: 0.45, green: 0.30, blue: 0.75),
+                                    Color(red: 0.10, green: 0.35, blue: 0.55)], startPoint: .topLeading, endPoint: .bottomTrailing)
+            Circle().fill(Color(red: 1.0, green: 0.85, blue: 0.4)).frame(width: 420).blur(radius: 60).offset(x: -300, y: -160)
+            Circle().fill(Color(red: 0.2, green: 0.8, blue: 0.7)).frame(width: 380).blur(radius: 70).offset(x: 330, y: 200)
+            HUDView(assistant: assistant, telemetry: telemetry, snapshot: true)
+        }
+        .frame(width: 1060, height: 740)
+        .environment(\.colorScheme, dark ? .dark : .light)
+        save(scene, scale: 2, to: path)
     }
 
-    /// Planche des expressions du visage de la notch.
+    /// Planche des expressions du compagnon animé.
     static func faces(to path: String) {
         let assistant = Assistant()
         assistant.subtitle = "La capitale de l'Italie, c'est Rome."

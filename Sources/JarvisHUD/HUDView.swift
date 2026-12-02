@@ -1,30 +1,33 @@
 import SwiftUI
 
+/// Le HUD de Jarvis, en verre Liquid Glass : la fenêtre est en verre « clair » (on voit le
+/// bureau au travers), les panneaux en verre dépoli, aux couleurs du logo.
 struct HUDView: View {
     @ObservedObject var assistant: Assistant
     @ObservedObject var telemetry: Telemetry
     var onClose: () -> Void = {}
-    /// Mode capture : fond opaque et animation figée.
+    /// Mode capture : le verre ne se dessine pas hors écran, on l'imite.
     var snapshot = false
 
     @State private var input = ""
 
     var body: some View {
+        let shape = RoundedRectangle(cornerRadius: 34, style: .continuous)
         ZStack {
-            HUDBackground(snapshot: snapshot)
+            WindowGlass(shape: shape, snapshot: snapshot)
             VStack(spacing: 16) {
-                TopBar(state: assistant.state, cloud: assistant.cloud, onClose: onClose)
-                HStack(alignment: .top, spacing: 20) {
-                    TelemetryPanel(telemetry: telemetry, latency: assistant.lastLatency,
-                                   cloud: assistant.cloud, onToggleCloud: { assistant.toggleCloud() })
-                        .frame(width: 220)
+                TopBar(state: assistant.state, cloud: assistant.cloud, snapshot: snapshot, onClose: onClose)
+                HStack(alignment: .top, spacing: 18) {
+                    TelemetryPanel(telemetry: telemetry, latency: assistant.lastLatency, cloud: assistant.cloud,
+                                   snapshot: snapshot, onToggleCloud: { assistant.toggleCloud() })
+                        .frame(width: 232)
                     CoreView(state: assistant.state, level: assistant.level, frozenTime: snapshot ? 812.4 : nil)
-                        .frame(width: 370, height: 370)
+                        .frame(width: 372, height: 372)
                         .contentShape(Circle())
                         .onTapGesture { assistant.toggleListening() }
-                        .help("Touchez pour parler")
+                        .help("Touche pour parler")
                     JournalPanel(entries: assistant.journal, snapshot: snapshot)
-                        .frame(width: 250, height: 370)
+                        .frame(width: 262, height: 372)
                 }
                 SubtitleView(text: assistant.subtitle, state: assistant.state)
                 InputBar(text: $input, snapshot: snapshot) {
@@ -39,52 +42,51 @@ struct HUDView: View {
     }
 }
 
-// MARK: - Fond
+// MARK: - Verre
 
-struct HUDBackground: View {
+/// Fond de la fenêtre : verre clair Liquid Glass, légèrement teinté océan, liseré holographique.
+struct WindowGlass<S: InsettableShape>: View {
+    let shape: S
     var snapshot: Bool
+    @ObservedObject private var style = GlassStyle.shared
+    @Environment(\.colorScheme) private var scheme
 
     var body: some View {
-        let shape = RoundedRectangle(cornerRadius: 26, style: .continuous)
         ZStack {
-            if !snapshot { VisualEffect().clipShape(shape) }
-            shape.fill(LinearGradient(
-                colors: [Theme.bgTop.opacity(snapshot ? 1 : 0.86), Theme.bgBottom.opacity(snapshot ? 1 : 0.93)],
-                startPoint: .top, endPoint: .bottom))
-            GridOverlay().clipShape(shape)
-            RadialGradient(colors: [Theme.cyan.opacity(0.09), .clear], center: .center, startRadius: 20, endRadius: 460)
-                .clipShape(shape)
-            shape.strokeBorder(Theme.cyan.opacity(0.22), lineWidth: 1)
-            CornerBrackets().stroke(Theme.cyan.opacity(0.75), lineWidth: 1.5).padding(9)
+            if snapshot {
+                // Capture hors écran : on imite le verre (flou + voile du curseur).
+                shape.fill(.ultraThinMaterial)
+                shape.fill(style.tintColor(dark: scheme == .dark))
+            } else if #available(macOS 26.0, *) {
+                Color.clear   // le verre est porté par la fenêtre elle-même (NSGlassEffectView)
+            } else {
+                VisualEffect().clipShape(shape)
+                shape.fill(style.tintColor(dark: scheme == .dark))
+            }
+            // Liseré lumineux discret, comme le bord des widgets.
+            shape.strokeBorder(
+                LinearGradient(colors: [Color.white.opacity(scheme == .dark ? 0.28 : 0.70), Color.white.opacity(0.06),
+                                        Color.white.opacity(scheme == .dark ? 0.14 : 0.40)],
+                               startPoint: .topLeading, endPoint: .bottomTrailing),
+                lineWidth: 1)
         }
     }
 }
 
-struct GridOverlay: View {
+/// Carte en verre dépoli (Liquid Glass « regular »).
+struct GlassCard<Content: View>: View {
+    var tint: Color = Theme.ocean
+    var radius: CGFloat = 22
+    var snapshot = false
+    @ViewBuilder let content: Content
+
     var body: some View {
-        Canvas { ctx, size in
-            var p = Path()
-            let step: CGFloat = 28
-            for x in stride(from: 0, through: size.width, by: step) {
-                p.move(to: CGPoint(x: x, y: 0)); p.addLine(to: CGPoint(x: x, y: size.height))
-            }
-            for y in stride(from: 0, through: size.height, by: step) {
-                p.move(to: CGPoint(x: 0, y: y)); p.addLine(to: CGPoint(x: size.width, y: y))
-            }
-            ctx.stroke(p, with: .color(Theme.cyan.opacity(0.035)), lineWidth: 0.5)
-        }
-    }
-}
-
-struct CornerBrackets: Shape {
-    func path(in r: CGRect) -> Path {
-        let l: CGFloat = 24
-        var p = Path()
-        p.move(to: CGPoint(x: r.minX, y: r.minY + l)); p.addLine(to: CGPoint(x: r.minX, y: r.minY)); p.addLine(to: CGPoint(x: r.minX + l, y: r.minY))
-        p.move(to: CGPoint(x: r.maxX - l, y: r.minY)); p.addLine(to: CGPoint(x: r.maxX, y: r.minY)); p.addLine(to: CGPoint(x: r.maxX, y: r.minY + l))
-        p.move(to: CGPoint(x: r.maxX, y: r.maxY - l)); p.addLine(to: CGPoint(x: r.maxX, y: r.maxY)); p.addLine(to: CGPoint(x: r.maxX - l, y: r.maxY))
-        p.move(to: CGPoint(x: r.minX + l, y: r.maxY)); p.addLine(to: CGPoint(x: r.minX, y: r.maxY)); p.addLine(to: CGPoint(x: r.minX, y: r.maxY - l))
-        return p
+        let shape = RoundedRectangle(cornerRadius: radius, style: .continuous)
+        content
+            .padding(14)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .jarvisGlass(in: shape, snapshot: snapshot, extra: 0.06)
+            .overlay(shape.strokeBorder(Color.white.opacity(0.16), lineWidth: 0.8))
     }
 }
 
@@ -94,10 +96,12 @@ struct VisualEffect: NSViewRepresentable {
         v.material = .hudWindow
         v.blendingMode = .behindWindow
         v.state = .active
-        v.appearance = NSAppearance(named: .darkAqua)
         return v
     }
-    func updateNSView(_ nsView: NSVisualEffectView, context: Context) {}
+    func updateNSView(_ nsView: NSVisualEffectView, context: Context) {
+        nsView.material = .hudWindow
+        nsView.state = .active
+    }
 }
 
 // MARK: - Barre du haut
@@ -105,34 +109,53 @@ struct VisualEffect: NSViewRepresentable {
 struct TopBar: View {
     let state: AssistantState
     var cloud = false
+    var snapshot = false
     let onClose: () -> Void
+    @State private var showLooks = false
 
     var body: some View {
-        HStack(spacing: 16) {
-            VStack(alignment: .leading, spacing: 3) {
-                Text("JARVIS")
-                    .font(Theme.display(24, .ultraLight))
-                    .tracking(10)
-                    .foregroundStyle(Theme.cyan)
-                Text(cloud ? "MODE CLOUD · CHATGPT" : "ASSISTANT PERSONNEL · 100 % LOCAL")
-                    .font(Theme.mono(9))
-                    .tracking(2)
-                    .foregroundStyle(cloud ? Theme.amber : Theme.cyan.opacity(0.5))
+        HStack(spacing: 14) {
+            HStack(spacing: 12) {
+                Image(nsImage: NSApp?.applicationIconImage ?? NSImage())
+                    .resizable()
+                    .frame(width: 40, height: 40)
+                    .shadow(color: Theme.cyan.opacity(0.35), radius: 8)
+                VStack(alignment: .leading, spacing: 1) {
+                    Text("Jarvis")
+                        .font(Theme.rounded(24, .semibold))
+                        .foregroundStyle(Theme.earth)
+                    Text(cloud ? "Mode cloud · ChatGPT" : "Assistant personnel · 100 % local")
+                        .font(Theme.rounded(11, .medium))
+                        .foregroundStyle(cloud ? Theme.violet : Color.primary.opacity(0.6))
+                }
             }
-            .frame(width: 260, alignment: .leading)
+            .frame(width: 300, alignment: .leading)
             Spacer()
-            StatusPill(state: state)
+            StatusPill(state: state, snapshot: snapshot)
             Spacer()
-            HStack(spacing: 14) {
+            HStack(spacing: 12) {
                 Clock()
-                Button(action: onClose) {
-                    Image(systemName: "xmark").font(.system(size: 11, weight: .medium))
+                Button { showLooks.toggle() } label: {
+                    Image(systemName: "circle.lefthalf.filled")
+                        .font(.system(size: 13, weight: .semibold))
+                        .frame(width: 28, height: 28)
                 }
                 .buttonStyle(.plain)
-                .foregroundStyle(Theme.cyan.opacity(0.6))
-                .help("Masquer (⎋)")
+                .foregroundStyle(Color.primary.opacity(0.75))
+                .background(Circle().fill(Color.primary.opacity(0.10)))
+                .help("Apparence et verre")
+                .popover(isPresented: $showLooks, arrowEdge: .bottom) { AppearanceControls() }
+                Button(action: onClose) {
+                    Image(systemName: "xmark")
+                        .font(.system(size: 11, weight: .bold))
+                        .frame(width: 28, height: 28)
+                }
+                .buttonStyle(.plain)
+                .foregroundStyle(Color.primary.opacity(0.75))
+                .background(Circle().fill(Color.primary.opacity(0.10)))
+                .help("Masquer (Échap)")
             }
-            .frame(width: 260, alignment: .trailing)
+            .frame(width: 300, alignment: .trailing)
         }
     }
 }
@@ -147,53 +170,67 @@ struct Clock: View {
     var body: some View {
         TimelineView(.periodic(from: .now, by: 1)) { context in
             Text(Clock.formatter.string(from: context.date))
-                .font(Theme.mono(16, .light))
+                .font(Theme.rounded(17, .medium))
                 .monospacedDigit()
-                .foregroundStyle(Theme.cyan.opacity(0.85))
+                .foregroundStyle(Color.primary.opacity(0.85))
         }
     }
 }
 
 struct StatusPill: View {
     let state: AssistantState
+    var snapshot = false
+
+    private var title: String {
+        switch state {
+        case .idle: return "En veille"
+        case .listening: return "À l'écoute"
+        case .transcribing: return "Transcription"
+        case .thinking: return "Réflexion"
+        case .speaking: return "Réponse"
+        case .offline: return "Hors ligne"
+        case .error: return "Erreur"
+        }
+    }
 
     var body: some View {
         HStack(spacing: 9) {
             Circle()
                 .fill(state.color)
-                .frame(width: 7, height: 7)
-                .shadow(color: state.color, radius: 5)
-            Text(state.label)
-                .font(Theme.mono(11, .medium))
-                .tracking(3.5)
+                .frame(width: 8, height: 8)
+                .shadow(color: state.color, radius: 6)
+            Text(title)
+                .font(Theme.rounded(13, .semibold))
+                .foregroundStyle(Color.primary)
         }
-        .foregroundStyle(state.color)
-        .padding(.horizontal, 16)
-        .padding(.vertical, 7)
-        .background(Capsule().fill(state.color.opacity(0.08)))
-        .overlay(Capsule().strokeBorder(state.color.opacity(0.45), lineWidth: 1))
+        .padding(.horizontal, 18)
+        .padding(.vertical, 9)
+        .background {
+            if !snapshot, #available(macOS 26.0, *) {
+                Color.clear.glassEffect(Glass.regular.tint(state.color.opacity(0.25)), in: Capsule())
+            } else {
+                Capsule().fill(state.color.opacity(0.18))
+            }
+        }
         .animation(.easeOut(duration: 0.25), value: state)
     }
 }
 
 // MARK: - Panneaux
 
-struct Panel<Content: View>: View {
-    let title: String
-    @ViewBuilder let content: Content
+struct CardTitle: View {
+    let text: String
+    let symbol: String
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 11) {
-            HStack(spacing: 8) {
-                Rectangle().fill(Theme.cyan).frame(width: 3, height: 10)
-                Text(title).font(Theme.mono(10, .semibold)).tracking(3).foregroundStyle(Theme.cyan)
-                Rectangle().fill(Theme.cyan.opacity(0.22)).frame(height: 1)
-            }
-            content
+        HStack(spacing: 7) {
+            Image(systemName: symbol)
+                .font(.system(size: 11, weight: .semibold))
+                .foregroundStyle(Theme.holo)
+            Text(text)
+                .font(Theme.rounded(12, .semibold))
+                .foregroundStyle(Color.primary.opacity(0.9))
         }
-        .padding(13)
-        .background(RoundedRectangle(cornerRadius: 12).fill(Theme.cyan.opacity(0.035)))
-        .overlay(RoundedRectangle(cornerRadius: 12).strokeBorder(Theme.cyan.opacity(0.16), lineWidth: 1))
     }
 }
 
@@ -201,31 +238,41 @@ struct TelemetryPanel: View {
     @ObservedObject var telemetry: Telemetry
     let latency: Double?
     var cloud = false
+    var snapshot = false
     var onToggleCloud: () -> Void = {}
 
     var body: some View {
         VStack(spacing: 12) {
-            Panel(title: "SYSTÈME") {
-                Meter(label: "PROCESSEUR", value: telemetry.cpu, text: "\(Int(telemetry.cpu * 100)) %")
-                Sparkline(values: telemetry.cpuHistory).frame(height: 30)
-                Meter(label: "MÉMOIRE",
-                      value: telemetry.memUsedGB / max(telemetry.memTotalGB, 1),
-                      text: String(format: "%.1f / %.0f Go", telemetry.memUsedGB, telemetry.memTotalGB))
-            }
-            Panel(title: "NOYAU") {
-                InfoRow(label: "MODÈLE", value: cloud ? "ChatGPT" : "Qwen3.5 · 9B")
-                InfoRow(label: "MOTEUR", value: cloud ? "Codex · cloud" : "MLX · GPU")
-                InfoRow(label: "VOIX", value: telemetry.voiceName)
-                InfoRow(label: "LATENCE", value: latency.map { String(format: "%.2f s", $0) } ?? "—")
-            }
-            Panel(title: "LIAISONS") {
-                LinkRow(label: "Modèle local", on: telemetry.mlxOnline)
-                LinkRow(label: "Serveur Jarvis", on: telemetry.apiOnline)
-                Button(action: onToggleCloud) {
-                    LinkRow(label: "ChatGPT", on: cloud, onText: "ACTIF", offText: "COUPÉ", onColor: Theme.amber)
+            GlassCard(snapshot: snapshot) {
+                VStack(alignment: .leading, spacing: 10) {
+                    CardTitle(text: "Système", symbol: "cpu")
+                    Meter(label: "Processeur", value: telemetry.cpu, text: "\(Int(telemetry.cpu * 100)) %")
+                    Sparkline(values: telemetry.cpuHistory).frame(height: 26)
+                    Meter(label: "Mémoire",
+                          value: telemetry.memUsedGB / max(telemetry.memTotalGB, 1),
+                          text: String(format: "%.1f / %.0f Go", telemetry.memUsedGB, telemetry.memTotalGB))
                 }
-                .buttonStyle(.plain)
-                .help(cloud ? "Revenir en 100 % local" : "Faire répondre ChatGPT (les questions partent chez OpenAI)")
+            }
+            GlassCard(snapshot: snapshot) {
+                VStack(alignment: .leading, spacing: 8) {
+                    CardTitle(text: "Noyau", symbol: "sparkles")
+                    InfoRow(label: "Modèle", value: cloud ? "ChatGPT" : "Qwen3.5 · 9B")
+                    InfoRow(label: "Moteur", value: cloud ? "Codex · cloud" : "MLX · GPU")
+                    InfoRow(label: "Voix", value: telemetry.voiceName)
+                    InfoRow(label: "Latence", value: latency.map { String(format: "%.2f s", $0) } ?? "—")
+                }
+            }
+            GlassCard(snapshot: snapshot) {
+                VStack(alignment: .leading, spacing: 8) {
+                    CardTitle(text: "Liaisons", symbol: "point.3.connected.trianglepath.dotted")
+                    LinkRow(label: "Modèle local", on: telemetry.mlxOnline)
+                    LinkRow(label: "Serveur Jarvis", on: telemetry.apiOnline)
+                    Button(action: onToggleCloud) {
+                        LinkRow(label: "ChatGPT", on: cloud, onText: "Actif", offText: "Coupé", onColor: Theme.violet)
+                    }
+                    .buttonStyle(.plain)
+                    .help(cloud ? "Revenir en 100 % local" : "Faire répondre ChatGPT (les questions partent chez OpenAI)")
+                }
             }
         }
     }
@@ -237,19 +284,21 @@ struct Meter: View {
     let text: String
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 6) {
+        VStack(alignment: .leading, spacing: 5) {
             HStack {
-                Text(label).font(Theme.mono(9)).tracking(1.5).foregroundStyle(Theme.cyan.opacity(0.6))
+                Text(label).font(Theme.rounded(11)).foregroundStyle(Color.primary.opacity(0.6))
                 Spacer()
-                Text(text).font(Theme.mono(11, .medium)).monospacedDigit().foregroundStyle(Theme.cyan)
+                Text(text).font(Theme.rounded(12, .semibold)).monospacedDigit().foregroundStyle(Color.primary)
             }
-            HStack(spacing: 2) {
-                ForEach(0..<26, id: \.self) { i in
-                    Rectangle()
-                        .fill(Double(i) / 26 < value ? Theme.cyan : Theme.cyan.opacity(0.12))
-                        .frame(height: 5)
+            GeometryReader { g in
+                ZStack(alignment: .leading) {
+                    Capsule().fill(Color.primary.opacity(0.10))
+                    Capsule().fill(Theme.holo)
+                        .frame(width: max(6, g.size.width * min(1, value)))
+                        .shadow(color: Theme.cyan.opacity(0.6), radius: 4)
                 }
             }
+            .frame(height: 6)
         }
     }
 }
@@ -270,9 +319,11 @@ struct Sparkline: View {
             area.addLine(to: CGPoint(x: size.width, y: size.height))
             area.addLine(to: CGPoint(x: 0, y: size.height))
             area.closeSubpath()
-            ctx.fill(area, with: .linearGradient(Gradient(colors: [Theme.cyan.opacity(0.3), .clear]),
+            ctx.fill(area, with: .linearGradient(Gradient(colors: [Theme.cyan.opacity(0.30), .clear]),
                                                  startPoint: .zero, endPoint: CGPoint(x: 0, y: size.height)))
-            ctx.stroke(line, with: .color(Theme.cyan.opacity(0.9)), lineWidth: 1.2)
+            ctx.stroke(line, with: .linearGradient(Gradient(colors: [Theme.cyan, Theme.violet]),
+                                                   startPoint: .zero, endPoint: CGPoint(x: size.width, y: 0)),
+                       lineWidth: 1.6)
         }
     }
 }
@@ -283,9 +334,9 @@ struct InfoRow: View {
 
     var body: some View {
         HStack {
-            Text(label).font(Theme.mono(9)).tracking(1.5).foregroundStyle(Theme.cyan.opacity(0.6))
+            Text(label).font(Theme.rounded(11)).foregroundStyle(Color.primary.opacity(0.6))
             Spacer()
-            Text(value).font(Theme.mono(11)).foregroundStyle(Theme.ice.opacity(0.9))
+            Text(value).font(Theme.rounded(12, .medium)).foregroundStyle(Color.primary)
         }
     }
 }
@@ -293,18 +344,18 @@ struct InfoRow: View {
 struct LinkRow: View {
     let label: String
     let on: Bool
-    var onText = "EN LIGNE"
-    var offText = "HORS LIGNE"
-    var onColor = Theme.cyan
+    var onText = "En ligne"
+    var offText = "Hors ligne"
+    var onColor = Theme.land
 
     var body: some View {
         HStack(spacing: 8) {
-            Circle().fill(on ? onColor : Theme.red.opacity(0.8)).frame(width: 6, height: 6)
+            Circle().fill(on ? onColor : Theme.red.opacity(0.85)).frame(width: 7, height: 7)
                 .shadow(color: on ? onColor : .clear, radius: 4)
-            Text(label).font(.system(size: 11)).foregroundStyle(.white.opacity(0.8))
+            Text(label).font(Theme.rounded(12)).foregroundStyle(Color.primary.opacity(0.88))
             Spacer()
-            Text(on ? onText : offText).font(Theme.mono(9)).tracking(1)
-                .foregroundStyle(on ? onColor : Theme.red.opacity(0.85))
+            Text(on ? onText : offText).font(Theme.rounded(11, .semibold))
+                .foregroundStyle(on ? onColor : Theme.red.opacity(0.9))
         }
     }
 }
@@ -314,40 +365,44 @@ struct JournalPanel: View {
     var snapshot = false
 
     var body: some View {
-        Panel(title: "JOURNAL") {
-            if entries.isEmpty {
-                Text("Aucun échange pour l'instant.")
-                    .font(Theme.mono(10))
-                    .foregroundStyle(Theme.cyan.opacity(0.4))
-            }
-            if snapshot {
-                list  // une capture ne sait pas dessiner une zone défilante
-            } else {
-                ScrollViewReader { proxy in
-                    ScrollView(showsIndicators: false) { list }
-                        .onChange(of: entries.last?.text) { _, _ in
-                            if let id = entries.last?.id { proxy.scrollTo(id, anchor: .bottom) }
-                        }
+        GlassCard(snapshot: snapshot) {
+            VStack(alignment: .leading, spacing: 10) {
+                CardTitle(text: "Conversation", symbol: "bubble.left.and.bubble.right")
+                if entries.isEmpty {
+                    Text("Aucun échange pour l'instant.")
+                        .font(Theme.rounded(12))
+                        .foregroundStyle(Color.primary.opacity(0.5))
+                }
+                if snapshot {
+                    list
+                } else {
+                    ScrollViewReader { proxy in
+                        ScrollView(showsIndicators: false) { list }
+                            .onChange(of: entries.last?.text) { _, _ in
+                                if let id = entries.last?.id { proxy.scrollTo(id, anchor: .bottom) }
+                            }
+                    }
                 }
             }
+            .frame(maxHeight: .infinity, alignment: .top)
         }
         .frame(maxHeight: .infinity, alignment: .top)
     }
 
     private var list: some View {
-        VStack(alignment: .leading, spacing: 13) {
+        VStack(alignment: .leading, spacing: 12) {
             ForEach(entries) { entry in
-                VStack(alignment: .leading, spacing: 4) {
+                VStack(alignment: .leading, spacing: 3) {
                     HStack {
-                        Text(entry.role == .user ? "VOUS" : "JARVIS")
-                            .font(Theme.mono(9, .semibold)).tracking(2)
-                            .foregroundStyle(entry.role == .user ? Theme.amber : Theme.cyan)
+                        Text(entry.role == .user ? "Toi" : "Jarvis")
+                            .font(Theme.rounded(11, .bold))
+                            .foregroundStyle(entry.role == .user ? Theme.cyan : Theme.land)
                         Spacer()
-                        Text(entry.time).font(Theme.mono(9)).foregroundStyle(Theme.cyan.opacity(0.4))
+                        Text(entry.time).font(Theme.rounded(10)).foregroundStyle(Color.primary.opacity(0.45))
                     }
                     Text(entry.text.isEmpty ? "…" : entry.text)
-                        .font(.system(size: 12))
-                        .foregroundStyle(.white.opacity(0.86))
+                        .font(Theme.rounded(12.5))
+                        .foregroundStyle(Color.primary.opacity(0.92))
                         .fixedSize(horizontal: false, vertical: true)
                 }
                 .id(entry.id)
@@ -364,11 +419,12 @@ struct SubtitleView: View {
 
     var body: some View {
         Text(text.count > 260 ? "…" + text.suffix(260) : text)
-            .font(.system(size: 17, weight: .light))
-            .foregroundStyle(state == .error("") ? Theme.red : .white.opacity(0.92))
+            .font(Theme.rounded(18, .medium))
+            .foregroundStyle(state.isFault ? Theme.red : Color.primary)
+            .shadow(color: .black.opacity(0.18), radius: 4)
             .multilineTextAlignment(.center)
             .lineLimit(3)
-            .frame(maxWidth: 780, minHeight: 50)
+            .frame(maxWidth: 800, minHeight: 50)
             .animation(.easeOut(duration: 0.2), value: text)
     }
 }
@@ -380,25 +436,26 @@ struct InputBar: View {
 
     var body: some View {
         HStack(spacing: 12) {
-            Image(systemName: "chevron.right").font(.system(size: 11, weight: .bold)).foregroundStyle(Theme.cyan)
+            Image(systemName: "sparkle")
+                .font(.system(size: 13, weight: .semibold))
+                .foregroundStyle(Theme.holo)
             if snapshot {
-                Text("Écrire à Jarvis…").font(Theme.mono(13)).foregroundStyle(.white.opacity(0.35))
+                Text("Écrire à Jarvis…").font(Theme.rounded(14)).foregroundStyle(Color.primary.opacity(0.45))
                     .frame(maxWidth: .infinity, alignment: .leading)
             } else {
                 TextField("Écrire à Jarvis…", text: $text)
                     .textFieldStyle(.plain)
-                    .font(Theme.mono(13))
-                    .foregroundStyle(.white)
+                    .font(Theme.rounded(14))
+                    .foregroundStyle(Color.primary)
                     .onSubmit(onSubmit)
             }
-            Text("⌥⌘J  PARLER   ·   ⎋  MASQUER")
-                .font(Theme.mono(9))
-                .tracking(1.5)
-                .foregroundStyle(Theme.cyan.opacity(0.45))
+            Text("⌥⌘J pour parler  ·  Échap pour masquer")
+                .font(Theme.rounded(11))
+                .foregroundStyle(Color.primary.opacity(0.5))
         }
-        .padding(.horizontal, 16)
-        .padding(.vertical, 11)
-        .background(RoundedRectangle(cornerRadius: 10).fill(Color.black.opacity(0.32)))
-        .overlay(RoundedRectangle(cornerRadius: 10).strokeBorder(Theme.cyan.opacity(0.25), lineWidth: 1))
+        .padding(.horizontal, 18)
+        .padding(.vertical, 12)
+        .jarvisGlass(in: Capsule(), snapshot: snapshot, extra: 0.04)
+        .overlay(Capsule().strokeBorder(Color.white.opacity(0.16), lineWidth: 0.8))
     }
 }

@@ -85,7 +85,7 @@ final class Telemetry: ObservableObject {
     }
 }
 
-/// Notifications macOS. Vorssaint les reprend dans la notch (Dynamic Island).
+/// Notifications natives de Jarvis.
 /// Un seul identifiant : chaque nouvel état remplace le précédent.
 enum Notifier {
     private static let id = "jarvis-status"

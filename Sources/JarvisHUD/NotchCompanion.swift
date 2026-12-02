@@ -2,25 +2,18 @@ import AppKit
 import Combine
 import SwiftUI
 
-/// Le petit visage de Jarvis qui sort de la notch.
-/// Il cligne des yeux, regarde autour de lui, ouvre grand les yeux quand il écoute,
-/// lève les yeux quand il réfléchit, bouge la bouche quand il parle et sourit à la fin.
+/// Le petit compagnon animé de Jarvis, affiché librement sur le bureau.
 @MainActor
 final class NotchCompanion: ObservableObject {
-    /// Vrai : le visage reste visible même au repos (il dort à moitié sous la notch).
-    @Published var alwaysVisible = UserDefaults.standard.bool(forKey: "companionAlwaysVisible") {
+    /// Vrai : le compagnon reste visible même quand Jarvis est au repos.
+    @Published var alwaysVisible = UserDefaults.standard.object(forKey: "companionAlwaysVisible") as? Bool ?? true {
         didSet { UserDefaults.standard.set(alwaysVisible, forKey: "companionAlwaysVisible"); refresh() }
     }
 
     private let assistant: Assistant
     private var window: NSWindow!
     private var bag = Set<AnyCancellable>()
-    static let size = CGSize(width: 360, height: 100)
-
-    /// Dimensions de la vraie notch (hauteur de la barre des menus et largeur de la découpe).
-    @Published var notchHeight: CGFloat = 32
-    @Published var notchWidth: CGFloat = 185
-    @Published var hasNotch = true
+    static let size = CGSize(width: 150, height: 160)
 
     /// Instance sans fenêtre, pour les captures.
     private init(previewing assistant: Assistant) { self.assistant = assistant }
@@ -34,15 +27,12 @@ final class NotchCompanion: ObservableObject {
         window.isOpaque = false
         window.backgroundColor = .clear
         window.hasShadow = false
-        // Au-dessus de la barre des menus : la notch « grandit » vers le bas.
-        window.level = NSWindow.Level(rawValue: Int(CGWindowLevelForKey(.mainMenuWindow)) + 2)
+        window.level = .floating
         window.collectionBehavior = [.canJoinAllSpaces, .stationary, .fullScreenAuxiliary, .ignoresCycle]
         let host = NSHostingView(rootView: view)
-        host.menu = menu          // clic droit sur la notch : le menu complet de Jarvis
+        host.menu = menu          // clic droit sur le compagnon : le menu complet de Jarvis
         window.contentView = host
-        // La fenêtre reste cliquable : seule la forme noire (la notch) capte les clics,
-        // les zones transparentes laissent passer vers la barre des menus.
-        window.ignoresMouseEvents = false
+        window.ignoresMouseEvents = !isShown
         place()
         window.orderFrontRegardless()
         refresh()
@@ -59,22 +49,54 @@ final class NotchCompanion: ObservableObject {
     var isShown: Bool { assistant.state != .idle || assistant.smiling || alwaysVisible }
 
     private func refresh() {
+        window?.ignoresMouseEvents = !isShown
         objectWillChange.send()
     }
 
-    /// La fenêtre part du haut de l'écran, centrée sur la notch.
+    /// Position choisie par l'utilisateur (si elle tombe encore sur un écran),
+    /// sinon près du coin inférieur droit de l'écran principal.
     private func place() {
-        let screen = NSScreen.screens.first { $0.safeAreaInsets.top > 0 } ?? NSScreen.main ?? NSScreen.screens[0]
-        hasNotch = screen.safeAreaInsets.top > 0
-        notchHeight = hasNotch ? screen.safeAreaInsets.top : NSStatusBar.system.thickness
-        if hasNotch, let left = screen.auxiliaryTopLeftArea, let right = screen.auxiliaryTopRightArea {
-            notchWidth = screen.frame.width - left.width - right.width
-        } else {
-            notchWidth = 185
+        if let saved = UserDefaults.standard.string(forKey: Self.originKey) {
+            let origin = NSPointFromString(saved)
+            let rect = NSRect(origin: origin, size: Self.size)
+            if NSScreen.screens.contains(where: { $0.visibleFrame.intersects(rect.insetBy(dx: 40, dy: 40)) }) {
+                window.setFrameOrigin(origin); return
+            }
         }
-        let f = screen.frame
-        window.setFrame(NSRect(x: f.midX - Self.size.width / 2, y: f.maxY - Self.size.height,
+        let screen = NSScreen.main ?? NSScreen.screens.first ?? NSScreen.screens[0]
+        let f = screen.visibleFrame
+        window.setFrame(NSRect(x: f.maxX - Self.size.width - 20, y: f.minY + 20,
                                width: Self.size.width, height: Self.size.height), display: true)
+    }
+
+    // MARK: Déplacement à la souris
+
+    private static let originKey = "companionOrigin"
+    private var dragStart: (mouse: NSPoint, origin: NSPoint)?
+
+    /// Suit la souris en coordonnées écran (stables même quand la fenêtre bouge).
+    func dragMoved() {
+        guard let window else { return }
+        let mouse = NSEvent.mouseLocation
+        if dragStart == nil {
+            dragStart = (mouse, window.frame.origin)
+            NSCursor.closedHand.push()
+        }
+        guard let start = dragStart else { return }
+        window.setFrameOrigin(NSPoint(x: start.origin.x + mouse.x - start.mouse.x,
+                                      y: start.origin.y + mouse.y - start.mouse.y))
+    }
+
+    func dragEnded() {
+        guard let window, dragStart != nil else { return }
+        dragStart = nil
+        NSCursor.pop()
+        UserDefaults.standard.set(NSStringFromPoint(window.frame.origin), forKey: Self.originKey)
+    }
+
+    func resetPosition() {
+        UserDefaults.standard.removeObject(forKey: Self.originKey)
+        NSAnimationContext.runAnimationGroup { _ in place() }
     }
 }
 
@@ -89,61 +111,30 @@ struct CompanionView: View {
     private var smiling: Bool { frozen?.smiling ?? assistant.smiling }
     private var active: Bool { state != .idle || smiling }
     private var shown: Bool { frozen != nil || companion.isShown }
-    private var top: CGFloat { companion.notchHeight }
-
     var body: some View {
-        // Replié : exactement la taille de la notch (invisible, il se confond avec elle).
-        // Déplié : la notch s'élargit et descend, le visage apparaît dessous.
-        let width: CGFloat = !shown ? companion.notchWidth : (active ? 320 : companion.notchWidth + 20)
-        let height: CGFloat = !shown ? top : top + (active ? 50 : 26)
-        let radius: CGFloat = !shown ? 10 : (active ? 24 : 13)
-
-        ZStack(alignment: .top) {
-            UnevenRoundedRectangle(bottomLeadingRadius: radius, bottomTrailingRadius: radius, style: .continuous)
-                .fill(.black)
-                .overlay(
-                    UnevenRoundedRectangle(bottomLeadingRadius: radius, bottomTrailingRadius: radius, style: .continuous)
-                        .strokeBorder(accent.opacity(active ? 0.35 : 0.12), lineWidth: 1)
-                        .mask(LinearGradient(colors: [.clear, .clear, .white], startPoint: .top, endPoint: .bottom))
-                )
-                .frame(width: width, height: height)
-                .shadow(color: accent.opacity(active ? 0.3 : 0), radius: 12, y: 4)
-
-            if shown {
-                HStack(spacing: 12) {
-                    TimelineView(.animation(minimumInterval: 1.0 / 60)) { timeline in
-                        Canvas { ctx, size in
-                            let t = frozen?.t ?? timeline.date.timeIntervalSinceReferenceDate
-                            FaceRenderer.draw(ctx, size: size, t: t, state: state,
-                                              level: frozen == nil ? assistant.level : 0.5, smiling: smiling)
-                        }
-                    }
-                    .frame(width: active ? 46 : 36, height: active ? 40 : 22)
-
-                    if active {
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text(title)
-                                .font(.system(size: 11, weight: .semibold, design: .rounded))
-                                .foregroundStyle(accent)
-                            Text(caption)
-                                .font(.system(size: 11))
-                                .foregroundStyle(.white.opacity(0.8))
-                                .lineLimit(1)
-                        }
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                    }
+        TimelineView(.animation(minimumInterval: 1.0 / 30)) { timeline in
+            let t = frozen?.t ?? timeline.date.timeIntervalSinceReferenceDate
+            JarvisBot(state: state, accent: accent, smiling: smiling,
+                      level: frozen == nil ? assistant.level : 0.5, time: t)
+                .scaleEffect(0.95)
+                .frame(width: NotchCompanion.size.width, height: NotchCompanion.size.height)
+                .contentShape(Rectangle())
+                .onTapGesture(perform: onTap)
+                // Glisser pour le déplacer n'importe où ; un simple clic ouvre toujours Jarvis.
+                .gesture(DragGesture(minimumDistance: 3)
+                    .onChanged { _ in companion.dragMoved() }
+                    .onEnded { _ in companion.dragEnded() })
+                .onHover { inside in inside ? NSCursor.openHand.push() : NSCursor.pop() }
+                .contextMenu {
+                    Button("Afficher Jarvis") { onTap() }
+                    Button("Replacer dans le coin") { companion.resetPosition() }
                 }
-                .padding(.horizontal, active ? 20 : 0)
-                .frame(width: width, height: height - top, alignment: active ? .leading : .center)
-                .padding(.top, top)
-                .transition(.opacity.combined(with: .scale(scale: 0.6, anchor: .top)))
-            }
+                .opacity(shown ? 1 : 0)
+                .scaleEffect(shown ? 1 : 0.72, anchor: .bottomTrailing)
+                .animation(.spring(response: 0.48, dampingFraction: 0.78), value: shown)
+                .animation(.spring(response: 0.38, dampingFraction: 0.82), value: active)
+                .allowsHitTesting(shown)
         }
-        .frame(width: NotchCompanion.size.width, height: NotchCompanion.size.height, alignment: .top)
-        .opacity(companion.hasNotch || shown ? 1 : 0)
-        .animation(.spring(response: 0.42, dampingFraction: 0.74), value: active)
-        .animation(.spring(response: 0.42, dampingFraction: 0.8), value: shown)
-        .onTapGesture(perform: onTap)
     }
 
     private var accent: Color {
@@ -151,135 +142,281 @@ struct CompanionView: View {
         return smiling && state == .idle ? Color(red: 0.55, green: 1.0, blue: 0.75) : state.color
     }
 
-    private var title: String {
+}
+
+/// Petit robot nacré, visière sombre et yeux lumineux : son visage et ses gestes suivent l'état de Jarvis.
+private struct JarvisBot: View {
+    let state: AssistantState
+    let accent: Color
+    let smiling: Bool
+    let level: Double
+    let time: Double
+
+    private var busy: Bool { state.isBusy }
+    /// Flottement doux ; plus vif quand il réfléchit.
+    private var bob: CGFloat { CGFloat(sin(time * (busy ? 3.0 : 1.7)) * (busy ? 4.5 : 3.0)) }
+    /// Clignement : environ toutes les 4 s, pendant 0,14 s.
+    private var blink: Bool {
+        guard !state.isFault, !(smiling && state == .idle) else { return false }
+        return time.truncatingRemainder(dividingBy: 4.3) < 0.14
+    }
+
+    // Matières
+    private let pearl = LinearGradient(colors: [Color(white: 1.0), Color(red: 0.88, green: 0.91, blue: 0.97),
+                                                Color(red: 0.70, green: 0.75, blue: 0.86)],
+                                       startPoint: .topLeading, endPoint: .bottomTrailing)
+    private let rim = Color(red: 0.55, green: 0.60, blue: 0.72).opacity(0.55)
+
+    var body: some View {
+        ZStack {
+            // Ombre au sol : plus petite quand il monte.
+            Ellipse()
+                .fill(RadialGradient(colors: [Color.black.opacity(0.32), .clear], center: .center, startRadius: 0, endRadius: 34))
+                .frame(width: 70 - bob * 2, height: 12)
+                .offset(y: 70)
+            Ellipse()
+                .fill(accent.opacity(0.35))
+                .frame(width: 46, height: 8)
+                .blur(radius: 8)
+                .offset(y: 66)
+
+            VStack(spacing: -6) {
+                antenna.zIndex(2)
+                head
+                    .rotationEffect(.degrees(headTilt))
+                    .zIndex(1)
+                torso
+            }
+            .offset(y: bob - 6)
+
+            if busy {
+                thinkingDots
+                    .offset(x: 44, y: -58 + bob)
+                    .transition(.scale.combined(with: .opacity))
+            } else if state == .listening {
+                Image(systemName: "waveform")
+                    .font(.system(size: 13, weight: .bold))
+                    .foregroundStyle(accent)
+                    .shadow(color: accent.opacity(0.8), radius: 6)
+                    .scaleEffect(1 + CGFloat(level) * 0.4)
+                    .offset(x: 48, y: -50 + bob)
+                    .transition(.scale.combined(with: .opacity))
+            }
+        }
+        .frame(width: 130, height: 156)
+        .accessibilityLabel("Jarvis, \(state.label.lowercased())")
+    }
+
+    private var headTilt: Double {
         switch state {
-        case .idle: return "C'est fait !"
-        case .listening: return "J'écoute"
-        case .transcribing: return "Je transcris"
-        case .thinking: return assistant.cloud ? "ChatGPT" : "Je réfléchis"
-        case .speaking: return "Jarvis"
-        case .offline: return "Hors ligne"
-        case .error: return "Petit souci"
+        case .listening: return 6 + sin(time * 1.4) * 2
+        case .thinking, .transcribing: return sin(time * 1.6) * 5
+        default: return sin(time * 0.9) * 1.6
         }
     }
 
-    private var caption: String {
-        switch state {
-        case .listening: return "Je t'écoute…"
-        case .transcribing: return "J'ai compris, une seconde…"
-        case .thinking:
-            if assistant.searching { return "Je cherche sur internet…" }
-            return assistant.cloud ? "Je lui pose la question…" : "Une seconde…"
-        case .speaking: return assistant.subtitle
-        case .offline: return "Mon serveur local ne répond pas"
-        case .error: return assistant.subtitle
-        case .idle: return "Autre chose ?"
+    // MARK: Antenne
+
+    private var antenna: some View {
+        VStack(spacing: 0) {
+            Circle()
+                .fill(RadialGradient(colors: [.white, accent], center: .init(x: 0.35, y: 0.35), startRadius: 0, endRadius: 6))
+                .frame(width: 11, height: 11)
+                .shadow(color: accent.opacity(0.5 + 0.4 * (sin(time * 3) + 1) / 2), radius: 7)
+            Capsule().fill(rim).frame(width: 2.5, height: 9)
         }
+        .rotationEffect(.degrees(sin(time * 2.3) * (busy ? 12 : 5)), anchor: .bottom)
+        .offset(y: 2)
+    }
+
+    // MARK: Tête
+
+    private var head: some View {
+        ZStack {
+            // Oreilles
+            HStack(spacing: 96) {
+                ear
+                ear
+            }
+            RoundedRectangle(cornerRadius: 34, style: .continuous)
+                .fill(pearl)
+                .overlay(RoundedRectangle(cornerRadius: 34, style: .continuous).strokeBorder(rim, lineWidth: 1))
+                .overlay(alignment: .top) {
+                    // Reflet du haut
+                    Capsule()
+                        .fill(LinearGradient(colors: [.white.opacity(0.9), .white.opacity(0)], startPoint: .top, endPoint: .bottom))
+                        .frame(width: 60, height: 12)
+                        .padding(.top, 4)
+                }
+                .frame(width: 104, height: 82)
+                .shadow(color: Color(red: 0.2, green: 0.25, blue: 0.45).opacity(0.25), radius: 3, y: 2)
+            visor
+        }
+        .frame(width: 118, height: 82)
+    }
+
+    private var ear: some View {
+        Capsule()
+            .fill(LinearGradient(colors: [accent.opacity(0.95), accent.opacity(0.55)], startPoint: .top, endPoint: .bottom))
+            .overlay(Capsule().strokeBorder(.white.opacity(0.5), lineWidth: 0.8))
+            .frame(width: 9, height: 26)
+            .shadow(color: accent.opacity(0.6), radius: 4)
+    }
+
+    private var visor: some View {
+        RoundedRectangle(cornerRadius: 24, style: .continuous)
+            .fill(LinearGradient(colors: [Color(red: 0.07, green: 0.09, blue: 0.20), Color(red: 0.02, green: 0.03, blue: 0.09)],
+                                 startPoint: .top, endPoint: .bottom))
+            .overlay(
+                // Lueur des yeux qui se diffuse dans la visière
+                RadialGradient(colors: [accent.opacity(0.22), .clear], center: .center, startRadius: 2, endRadius: 46)
+            )
+            .overlay(alignment: .topLeading) {
+                // Reflet vitré
+                Capsule()
+                    .fill(LinearGradient(colors: [.white.opacity(0.35), .white.opacity(0)], startPoint: .leading, endPoint: .trailing))
+                    .frame(width: 26, height: 5)
+                    .rotationEffect(.degrees(-18))
+                    .offset(x: 10, y: 8)
+            }
+            .overlay(RoundedRectangle(cornerRadius: 24, style: .continuous).strokeBorder(Color.black.opacity(0.35), lineWidth: 1.5))
+            .frame(width: 84, height: 54)
+            .overlay(face)
+            .clipShape(RoundedRectangle(cornerRadius: 24, style: .continuous))
+    }
+
+    // MARK: Visage
+
+    private var gaze: CGSize {
+        switch state {
+        case .thinking, .transcribing: return CGSize(width: sin(time * 1.8) * 5, height: -3)
+        case .listening: return CGSize(width: 0, height: -1)
+        default: return CGSize(width: sin(time * 0.5) * 2, height: 0)
+        }
+    }
+
+    private var face: some View {
+        VStack(spacing: 5) {
+            HStack(spacing: 20) {
+                eye
+                eye
+            }
+            .offset(gaze)
+            mouth
+        }
+        .offset(y: 3)
+    }
+
+    @ViewBuilder private var eye: some View {
+        if state.isFault {
+            Image(systemName: "xmark")
+                .font(.system(size: 13, weight: .heavy))
+                .foregroundStyle(Theme.red)
+                .shadow(color: Theme.red.opacity(0.8), radius: 5)
+                .frame(width: 14, height: 20)
+        } else if smiling && state == .idle {
+            HappyEye()
+                .stroke(accent, style: StrokeStyle(lineWidth: 4, lineCap: .round))
+                .frame(width: 14, height: 8)
+                .shadow(color: accent.opacity(0.9), radius: 5)
+                .frame(width: 14, height: 20)
+        } else {
+            let big = state == .listening
+            RoundedRectangle(cornerRadius: 6, style: .continuous)
+                .fill(LinearGradient(colors: [.white, accent], startPoint: .top, endPoint: .bottom))
+                .frame(width: big ? 15 : 13,
+                       height: blink ? 2.5 : (big ? 21 + CGFloat(sin(time * 5)) * 1.5 : 18))
+                .shadow(color: accent.opacity(0.95), radius: 6)
+                .frame(width: 15, height: 22)
+        }
+    }
+
+    @ViewBuilder private var mouth: some View {
+        if state == .speaking {
+            HStack(spacing: 2.5) {
+                ForEach(0..<5, id: \.self) { i in
+                    Capsule().fill(accent)
+                        .frame(width: 2.5, height: 2.5 + CGFloat((sin(time * 13 + Double(i) * 1.3) + 1) * (1.5 + level * 4)))
+                }
+            }
+            .frame(height: 12)
+            .shadow(color: accent.opacity(0.8), radius: 4)
+        } else if state.isFault {
+            Capsule().fill(Theme.red.opacity(0.8)).frame(width: 12, height: 2.5).frame(height: 12)
+        } else {
+            HappyEye()
+                .rotation(.degrees(180))
+                .stroke(accent.opacity(0.9), style: StrokeStyle(lineWidth: 2.5, lineCap: .round))
+                .frame(width: smiling ? 16 : 11, height: smiling ? 6 : 4)
+                .shadow(color: accent.opacity(0.8), radius: 4)
+                .frame(height: 12)
+        }
+    }
+
+    // MARK: Corps
+
+    private var torso: some View {
+        ZStack {
+            HStack(spacing: 58) {
+                arm(left: true)
+                arm(left: false)
+            }
+            .offset(y: -2)
+            RoundedRectangle(cornerRadius: 22, style: .continuous)
+                .fill(pearl)
+                .overlay(RoundedRectangle(cornerRadius: 22, style: .continuous).strokeBorder(rim, lineWidth: 1))
+                .frame(width: 60, height: 46)
+                .overlay {
+                    // Cœur lumineux, qui bat avec la voix
+                    Circle()
+                        .fill(RadialGradient(colors: [.white, accent, accent.opacity(0.6)], center: .center, startRadius: 0, endRadius: 8))
+                        .frame(width: 13, height: 13)
+                        .scaleEffect(1 + CGFloat(level) * 0.35 + CGFloat(sin(time * 2.2)) * 0.05)
+                        .shadow(color: accent, radius: 6 + level * 6)
+                        .offset(y: 2)
+                }
+        }
+        .frame(width: 100, height: 48)
+    }
+
+    private func arm(left: Bool) -> some View {
+        let sign: Double = left ? 1 : -1
+        let angle: Double
+        switch state {
+        case .listening where !left: angle = -150 + sin(time * 6) * 18           // il fait coucou
+        case .speaking: angle = sign * (14 + sin(time * 4 + (left ? 0 : 1.6)) * 12)
+        default: angle = sign * (10 + sin(time * 1.8) * 4)
+        }
+        return Capsule()
+            .fill(pearl)
+            .overlay(Capsule().strokeBorder(rim, lineWidth: 1))
+            .frame(width: 12, height: 30)
+            .rotationEffect(.degrees(angle), anchor: .top)
+            .offset(y: 8)
+            .animation(.spring(response: 0.5, dampingFraction: 0.7), value: state)
+    }
+
+    private var thinkingDots: some View {
+        HStack(spacing: 4) {
+            ForEach(0..<3, id: \.self) { i in
+                Circle().fill(accent)
+                    .frame(width: 6, height: 6)
+                    .opacity(0.35 + 0.65 * max(0, sin(time * 5 - Double(i) * 0.9)))
+                    .shadow(color: accent.opacity(0.8), radius: 4)
+            }
+        }
+        .padding(.horizontal, 8).padding(.vertical, 6)
+        .background(Capsule().fill(Color(white: 0.98).opacity(0.85)))
+        .overlay(Capsule().strokeBorder(rim, lineWidth: 0.8))
     }
 }
 
-/// Le visage : deux yeux lumineux, une bouche, et de petites expressions.
-enum FaceRenderer {
-    static func draw(_ ctx: GraphicsContext, size: CGSize, t: Double, state: AssistantState,
-                     level: Double, smiling: Bool) {
-        let c = CGPoint(x: size.width / 2, y: size.height / 2)
-        let scale = min(size.width / 46, size.height / 40)
-        let color: Color = {
-            if smiling && state == .idle { return Color(red: 0.55, green: 1.0, blue: 0.75) }
-            return state.color
-        }()
-
-        // Où regardent les yeux
-        var look = CGPoint(x: sin(t * 0.7) * 2.2 + sin(t * 1.9) * 0.8, y: 0)
-        if state.isBusy { look = CGPoint(x: 2.5 + sin(t * 2) * 0.6, y: -3) }        // lève les yeux
-        if state == .listening { look = CGPoint(x: sin(t * 1.3) * 0.8, y: 0.5) }
-
-        // Clignement : toutes les ~3,7 s (jamais en souriant)
-        let phase = (t + 0.3).truncatingRemainder(dividingBy: 3.7)
-        let blink = (!smiling && phase < 0.13) ? max(0.08, abs(phase - 0.065) / 0.065) : 1.0
-
-        // Respiration
-        let breathe = 1 + sin(t * 2.2) * 0.03
-        let eyeH: CGFloat = (state == .listening ? 13 : 10) * scale * breathe
-        let eyeW: CGFloat = (state == .listening ? 7.5 : 6.5) * scale
-        let spacing: CGFloat = 9 * scale
-        let eyeY = c.y - 4 * scale + look.y * scale
-
-        var glow = ctx
-        glow.addFilter(.blur(radius: 5 * scale))
-
-        for side in [-1.0, 1.0] {
-            let ex = c.x + side * spacing + look.x * scale
-            if smiling || state.isFault {
-                var p = Path()
-                if smiling && !state.isFault {
-                    // yeux rieurs : ^ ^
-                    p.move(to: CGPoint(x: ex - eyeW * 0.7, y: eyeY + 2 * scale))
-                    p.addQuadCurve(to: CGPoint(x: ex + eyeW * 0.7, y: eyeY + 2 * scale),
-                                   control: CGPoint(x: ex, y: eyeY - 6 * scale))
-                } else {
-                    // yeux en croix
-                    let r = 3.5 * scale
-                    p.move(to: CGPoint(x: ex - r, y: eyeY - r)); p.addLine(to: CGPoint(x: ex + r, y: eyeY + r))
-                    p.move(to: CGPoint(x: ex + r, y: eyeY - r)); p.addLine(to: CGPoint(x: ex - r, y: eyeY + r))
-                }
-                let style = StrokeStyle(lineWidth: 2.6 * scale, lineCap: .round)
-                glow.stroke(p, with: .color(color.opacity(0.8)), style: style)
-                ctx.stroke(p, with: .color(color), style: style)
-            } else {
-                let h = eyeH * blink
-                let rect = CGRect(x: ex - eyeW / 2, y: eyeY - h / 2, width: eyeW, height: h)
-                let eye = Path(roundedRect: rect, cornerRadius: min(eyeW, h) / 2)
-                glow.fill(eye, with: .color(color.opacity(0.9)))
-                ctx.fill(eye, with: .color(color))
-                // reflet
-                if blink > 0.6 {
-                    let s = 1.8 * scale
-                    ctx.fill(Path(ellipseIn: CGRect(x: rect.minX + 1.2 * scale, y: rect.minY + 1.6 * scale, width: s, height: s)),
-                             with: .color(.white.opacity(0.85)))
-                }
-            }
-        }
-
-        // Bouche
-        let mouthY = c.y + 9 * scale
-        var mouth = Path()
-        switch state {
-        case .speaking:
-            let open = (2 + level * 7) * scale
-            mouth.addRoundedRect(in: CGRect(x: c.x - 4 * scale, y: mouthY - open / 2, width: 8 * scale, height: open),
-                                 cornerSize: CGSize(width: 3 * scale, height: 3 * scale))
-            ctx.fill(mouth, with: .color(color.opacity(0.9)))
-        case .listening:
-            mouth.addEllipse(in: CGRect(x: c.x - 2 * scale, y: mouthY - 2 * scale, width: 4 * scale, height: 4 * scale))
-            ctx.fill(mouth, with: .color(color.opacity(0.7)))
-        default:
-            let curve: CGFloat = state.isFault ? -3.5 : (smiling ? 5 : (state.isBusy ? -0.5 : 1.5))
-            mouth.move(to: CGPoint(x: c.x - 5 * scale, y: mouthY))
-            mouth.addQuadCurve(to: CGPoint(x: c.x + 5 * scale, y: mouthY),
-                               control: CGPoint(x: c.x, y: mouthY + curve * scale))
-            ctx.stroke(mouth, with: .color(color.opacity(0.85)), style: StrokeStyle(lineWidth: 2 * scale, lineCap: .round))
-        }
-
-        // Petits points qui tournent quand il réfléchit
-        if state.isBusy {
-            for k in 0..<3 {
-                let a = t * 4 + Double(k) * 2.1
-                let p = CGPoint(x: c.x + cos(a) * 19 * scale, y: c.y - 2 * scale + sin(a) * 15 * scale)
-                ctx.fill(Path(ellipseIn: CGRect(x: p.x - 1.3 * scale, y: p.y - 1.3 * scale, width: 2.6 * scale, height: 2.6 * scale)),
-                         with: .color(color.opacity(0.4 + 0.4 * sin(a))))
-            }
-        }
-        // Ondes quand il écoute (suivent la voix)
-        if state == .listening {
-            for k in 0..<2 {
-                let r = (16 + Double(k) * 5 + level * 6) * scale
-                var arcL = Path(); arcL.addArc(center: c, radius: r, startAngle: .degrees(150), endAngle: .degrees(210), clockwise: false)
-                var arcR = Path(); arcR.addArc(center: c, radius: r, startAngle: .degrees(-30), endAngle: .degrees(30), clockwise: false)
-                let o = 0.25 + level * 0.6 - Double(k) * 0.15
-                ctx.stroke(arcL, with: .color(color.opacity(o)), style: StrokeStyle(lineWidth: 1.5 * scale, lineCap: .round))
-                ctx.stroke(arcR, with: .color(color.opacity(o)), style: StrokeStyle(lineWidth: 1.5 * scale, lineCap: .round))
-            }
-        }
+/// Œil rieur « ∩ » (retourné, il sert aussi de sourire).
+private struct HappyEye: Shape {
+    func path(in r: CGRect) -> Path {
+        var p = Path()
+        p.move(to: CGPoint(x: r.minX, y: r.maxY))
+        p.addQuadCurve(to: CGPoint(x: r.maxX, y: r.maxY), control: CGPoint(x: r.midX, y: r.minY - r.height * 0.9))
+        return p
     }
 }

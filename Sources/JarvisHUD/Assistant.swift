@@ -364,9 +364,9 @@ final class Assistant: ObservableObject {
         }
     }
 
-    // MARK: - Humeur (pour le visage de la notch)
+    // MARK: - Humeur (pour le compagnon animé)
 
-    /// Vrai pendant une recherche web (affiché dans la notch).
+    /// Vrai pendant une recherche web (affiché par le compagnon).
     @Published var searching = false
 
     /// Vrai pendant un court instant après une réponse : le visage sourit.

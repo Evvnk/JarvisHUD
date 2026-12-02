@@ -17,107 +17,111 @@ struct CoreView: View {
     }
 }
 
+/// Le noyau = le logo vivant : la Terre, son anneau incliné, des nœuds de données qui
+/// courent sur l'anneau, une atmosphère qui respire avec la voix, des étoiles qui scintillent.
 enum CoreRenderer {
     static func draw(_ ctx: GraphicsContext, size: CGSize, t: Double, state: AssistantState, level: Double) {
-        let c = CGPoint(x: size.width / 2, y: size.height / 2)
-        let R = min(size.width, size.height) / 2 - 4
+        let c = CGPoint(x: size.width / 2, y: size.height / 2 + 6)
+        let S = min(size.width, size.height)
         let accent = state.color
-        let base = Theme.cyan
-        let speed: Double = state.isBusy ? 3.2 : (state == .listening ? 1.7 : 1.0)
-        let dim: Double = (state == .offline) ? 0.45 : 1.0
+        let speed: Double = state.isBusy ? 3.0 : (state == .listening ? 1.6 : 1.0)
+        let dim: Double = state.isFault ? 0.5 : 1.0
+        let earthR = S * 0.27 * (1 + level * 0.06 + sin(t * 1.6) * 0.01)
+        let tilt = -17.0 * .pi / 180
+        let ringA = S * 0.47, ringB = S * 0.14
 
-        func point(_ deg: Double, _ r: CGFloat) -> CGPoint {
-            let a = deg * .pi / 180
-            return CGPoint(x: c.x + cos(a) * r, y: c.y + sin(a) * r)
+        func circle(_ r: CGFloat, at p: CGPoint = c) -> Path {
+            Path(ellipseIn: CGRect(x: p.x - r, y: p.y - r, width: 2 * r, height: 2 * r))
         }
-        func circle(_ r: CGFloat) -> Path {
-            Path(ellipseIn: CGRect(x: c.x - r, y: c.y - r, width: 2 * r, height: 2 * r))
+        // Point de l'anneau à l'angle a (dans le repère incliné)
+        func ringPoint(_ a: Double, scale: CGFloat = 1) -> CGPoint {
+            let x = cos(a) * ringA * scale, y = sin(a) * ringB * scale
+            return CGPoint(x: c.x + x * cos(tilt) - y * sin(tilt), y: c.y + x * sin(tilt) + y * cos(tilt))
         }
-        func arc(_ r: CGFloat, _ start: Double, _ sweep: Double) -> Path {
+        func ringPath(from a0: Double, to a1: Double, scale: CGFloat = 1) -> Path {
             var p = Path()
-            p.addArc(center: c, radius: r, startAngle: .degrees(start), endAngle: .degrees(start + sweep), clockwise: false)
+            let steps = 90
+            for i in 0...steps {
+                let pt = ringPoint(a0 + (a1 - a0) * Double(i) / Double(steps), scale: scale)
+                i == 0 ? p.move(to: pt) : p.addLine(to: pt)
+            }
             return p
         }
 
-        // Halo de fond
-        ctx.fill(circle(R), with: .radialGradient(
-            Gradient(colors: [accent.opacity(0.10 * dim), .clear]),
-            center: c, startRadius: R * 0.2, endRadius: R))
-
-        // 1. Couronne graduée extérieure
-        let rot1 = t * 4 * speed
-        var ticks = Path()
-        for i in 0..<120 {
-            let deg = Double(i) * 3 + rot1
-            let long = i % 10 == 0
-            ticks.move(to: point(deg, R))
-            ticks.addLine(to: point(deg, R - (long ? 13 : 5)))
-        }
-        ctx.stroke(ticks, with: .color(base.opacity(0.38 * dim)), lineWidth: 1)
-        ctx.stroke(circle(R + 3), with: .color(base.opacity(0.16 * dim)), lineWidth: 1)
-
-        // 2. Repère de balayage ambre
-        ctx.stroke(arc(R * 0.935, t * 72 * speed, 14),
-                   with: .color(Theme.amber.opacity(0.9 * dim)),
-                   style: StrokeStyle(lineWidth: 2.2, lineCap: .round))
-
-        // 3. Arcs segmentés principaux
-        let rot2 = -t * 18 * speed
-        for k in 0..<3 {
-            ctx.stroke(arc(R * 0.86, rot2 + Double(k) * 120, 76),
-                       with: .color(accent.opacity(0.9 * dim)),
-                       style: StrokeStyle(lineWidth: 3.2, lineCap: .round))
-        }
-        for k in 0..<8 {
-            ctx.stroke(arc(R * 0.80, -rot2 * 0.55 + Double(k) * 45, 24),
-                       with: .color(base.opacity(0.34 * dim)), lineWidth: 1)
+        // 1. Étoiles qui scintillent
+        let stars: [(Double, Double, Double)] = [(-0.40, -0.36, 1.0), (0.38, -0.40, 0.7), (0.42, 0.34, 0.85),
+                                                 (-0.42, 0.30, 0.55), (0.10, -0.46, 0.45), (-0.18, 0.44, 0.5)]
+        for (k, s) in stars.enumerated() {
+            let tw = 0.5 + 0.5 * sin(t * (1.3 + Double(k) * 0.37) + Double(k))
+            let r = S * 0.022 * s.2 * (0.7 + 0.3 * tw)
+            let p = CGPoint(x: c.x + s.0 * S, y: c.y + s.1 * S)
+            var star = Path()
+            star.move(to: CGPoint(x: p.x, y: p.y - r * 2)); star.addLine(to: CGPoint(x: p.x + r * 0.35, y: p.y - r * 0.35))
+            star.addLine(to: CGPoint(x: p.x + r * 2, y: p.y)); star.addLine(to: CGPoint(x: p.x + r * 0.35, y: p.y + r * 0.35))
+            star.addLine(to: CGPoint(x: p.x, y: p.y + r * 2)); star.addLine(to: CGPoint(x: p.x - r * 0.35, y: p.y + r * 0.35))
+            star.addLine(to: CGPoint(x: p.x - r * 2, y: p.y)); star.addLine(to: CGPoint(x: p.x - r * 0.35, y: p.y - r * 0.35))
+            star.closeSubpath()
+            ctx.fill(star, with: .color(Theme.cyan.opacity((0.35 + 0.55 * tw) * dim)))
         }
 
-        // 4. Anneau pointillé
-        ctx.stroke(circle(R * 0.72), with: .color(base.opacity(0.45 * dim)),
-                   style: StrokeStyle(lineWidth: 2, dash: [2, 7], dashPhase: t * 14 * speed))
-
-        // 5. Satellites
-        for k in 0..<6 {
-            let p = point(Double(k) * 60 + t * 28 * speed, R * 0.65)
-            ctx.fill(Path(ellipseIn: CGRect(x: p.x - 2, y: p.y - 2, width: 4, height: 4)),
-                     with: .color(base.opacity(0.85 * dim)))
-        }
-
-        // 6. Spectre radial (réagit au micro et à la voix de Jarvis)
-        let count = 96
-        let activity = state == .idle || state == .offline ? 1.5 : 6.0
+        // 2. Spectre radial (micro et voix de Jarvis), derrière tout
+        let count = 120
+        let activity = state == .idle || state.isFault ? 1.0 : 5.0
         var bars = Path()
         for i in 0..<count {
-            let deg = Double(i) / Double(count) * 360 - 90
-            let w1 = sin(Double(i) * 0.9 + t * 5.0) * 0.5 + 0.5
-            let w2 = sin(Double(i) * 0.37 - t * 3.1) * 0.5 + 0.5
-            let amp = 3 + (level * 40 + activity) * w1 * w2
-            bars.move(to: point(deg, R * 0.47))
-            bars.addLine(to: point(deg, R * 0.47 + amp))
+            let a = Double(i) / Double(count) * 2 * .pi
+            let w1 = sin(Double(i) * 0.8 + t * 5) * 0.5 + 0.5
+            let w2 = sin(Double(i) * 0.33 - t * 2.7) * 0.5 + 0.5
+            let amp = 2 + (level * 42 + activity) * w1 * w2
+            let r0 = earthR * 1.16
+            bars.move(to: CGPoint(x: c.x + cos(a) * r0, y: c.y + sin(a) * r0))
+            bars.addLine(to: CGPoint(x: c.x + cos(a) * (r0 + amp), y: c.y + sin(a) * (r0 + amp)))
         }
-        ctx.stroke(bars, with: .color(accent.opacity(0.75 * dim)),
+        ctx.stroke(bars, with: .linearGradient(Gradient(colors: [Theme.cyan, Theme.violet]),
+                                              startPoint: CGPoint(x: c.x - S / 2, y: c.y), endPoint: CGPoint(x: c.x + S / 2, y: c.y)),
                    style: StrokeStyle(lineWidth: 2, lineCap: .round))
 
-        // 7. Orbe central
-        let pulse = 1 + level * 0.2 + sin(t * 2.1) * 0.025
-        let orb = R * 0.33 * pulse
-        var glow = ctx
-        glow.addFilter(.blur(radius: 22))
-        glow.fill(circle(orb * 1.15), with: .color(accent.opacity((0.35 + level * 0.35) * dim)))
-        ctx.fill(circle(orb), with: .radialGradient(
-            Gradient(colors: [.white.opacity(0.95 * dim), accent.opacity(0.85 * dim), accent.opacity(0.18 * dim), .clear]),
-            center: c, startRadius: 0, endRadius: orb))
-        ctx.stroke(circle(orb * 1.14), with: .color(accent.opacity(0.6 * dim)), lineWidth: 1)
-        ctx.stroke(arc(orb * 1.3, -t * 40 * speed, 50), with: .color(accent.opacity(0.7 * dim)), lineWidth: 1.4)
-        ctx.stroke(arc(orb * 1.3, -t * 40 * speed + 180, 50), with: .color(accent.opacity(0.7 * dim)), lineWidth: 1.4)
+        // 3. Moitié arrière de l'anneau (derrière la Terre)
+        drawRing(ctx, back: true, ringPath: ringPath, dim: dim)
 
-        // 8. Réticule
-        var cross = Path()
-        for deg in stride(from: 0.0, to: 360.0, by: 90.0) {
-            cross.move(to: point(deg, R * 1.0 + 6))
-            cross.addLine(to: point(deg, R * 1.0 + 16))
+        // 4. Atmosphère qui respire avec la voix
+        var glow = ctx
+        glow.addFilter(.blur(radius: S * 0.04))
+        glow.fill(circle(earthR * 1.08), with: .color(accent.opacity((0.35 + level * 0.45) * dim)))
+
+        // 5. La Terre : continents verts, océans bleus (symbole Apple), ombrage jour/nuit
+        ctx.fill(circle(earthR * 0.985), with: .color(Theme.land.opacity(dim)))
+        var globe = ctx.resolve(Image(systemName: "globe.europe.africa.fill"))
+        globe.shading = .color(Theme.ocean.opacity(dim))
+        ctx.draw(globe, in: CGRect(x: c.x - earthR, y: c.y - earthR, width: 2 * earthR, height: 2 * earthR))
+        ctx.fill(circle(earthR), with: .radialGradient(
+            Gradient(colors: [.white.opacity(0.32), .clear, .black.opacity(0.45)]),
+            center: CGPoint(x: c.x - earthR * 0.38, y: c.y - earthR * 0.45), startRadius: 0, endRadius: earthR * 1.35))
+
+        // 6. Moitié avant de l'anneau + nœuds de données qui circulent
+        drawRing(ctx, back: false, ringPath: ringPath, dim: dim)
+        for k in 0..<3 {
+            let a = (t * 0.45 * speed + Double(k) * 2.094).truncatingRemainder(dividingBy: 2 * .pi)
+            guard sin(a) > 0 else { continue }                       // seulement devant
+            let p = ringPoint(a)
+            var g = ctx
+            g.addFilter(.blur(radius: 6))
+            g.fill(circle(9, at: p), with: .color(accent.opacity(0.9 * dim)))
+            ctx.fill(circle(4.5, at: p), with: .color(.white.opacity(dim)))
         }
-        ctx.stroke(cross, with: .color(base.opacity(0.5 * dim)), lineWidth: 1)
+    }
+
+    /// Anneau en croissant (épais devant, fin derrière), graphite avec liseré holographique.
+    private static func drawRing(_ ctx: GraphicsContext, back: Bool, ringPath: (Double, Double, CGFloat) -> Path, dim: Double) {
+        let range = back ? (Double.pi, 2 * Double.pi) : (0.0, Double.pi)
+        for (scale, width) in [(CGFloat(1.0), CGFloat(back ? 7 : 15)), (1.13, back ? 3 : 6)] {
+            let path = ringPath(range.0, range.1, scale)
+            ctx.stroke(path, with: .color(Theme.graphite.opacity(0.92 * dim)),
+                       style: StrokeStyle(lineWidth: width, lineCap: .round))
+        }
+        ctx.stroke(ringPath(range.0, range.1, 0.965),
+                   with: .linearGradient(Gradient(colors: [Theme.cyan, Theme.violet]),
+                                         startPoint: .zero, endPoint: CGPoint(x: 400, y: 0)),
+                   style: StrokeStyle(lineWidth: 2, lineCap: .round))
     }
 }

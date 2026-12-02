@@ -29,19 +29,32 @@ enum Config {
     """
 }
 
+/// Palette tirée du logo : océan, continents, liseré holographique cyan → violet, anneau graphite.
 enum Theme {
-    static let cyan = Color(red: 0.36, green: 0.89, blue: 1.0)
-    static let ice = Color(red: 0.78, green: 0.96, blue: 1.0)
-    static let amber = Color(red: 1.0, green: 0.71, blue: 0.28)
-    static let red = Color(red: 1.0, green: 0.36, blue: 0.36)
-    static let bgTop = Color(red: 0.02, green: 0.07, blue: 0.10)
-    static let bgBottom = Color(red: 0.005, green: 0.025, blue: 0.045)
+    static let ocean = Color(red: 0.11, green: 0.47, blue: 0.96)
+    static let land = Color(red: 0.27, green: 0.76, blue: 0.35)
+    static let cyan = Color(red: 0.30, green: 0.92, blue: 1.0)       // holographique
+    static let violet = Color(red: 0.58, green: 0.48, blue: 1.0)     // holographique
+    static let graphite = Color(white: 0.12)
+    static let ice = Color(red: 0.80, green: 0.95, blue: 1.0)
+    static let amber = violet                                        // ancien nom (mode cloud, réflexion)
+    static let red = Color(red: 1.0, green: 0.38, blue: 0.40)
+    static let bgTop = Color(red: 0.03, green: 0.08, blue: 0.16)
+    static let bgBottom = Color(red: 0.01, green: 0.03, blue: 0.07)
+
+    /// Dégradé signature : océan → continents (titre, réponse).
+    static let earth = LinearGradient(colors: [ocean, land], startPoint: .leading, endPoint: .trailing)
+    /// Dégradé holographique : cyan → violet.
+    static let holo = LinearGradient(colors: [cyan, violet], startPoint: .leading, endPoint: .trailing)
 
     static func mono(_ size: CGFloat, _ weight: Font.Weight = .regular) -> Font {
         .system(size: size, weight: weight, design: .monospaced)
     }
     static func display(_ size: CGFloat, _ weight: Font.Weight = .light) -> Font {
         .system(size: size, weight: weight, design: .default)
+    }
+    static func rounded(_ size: CGFloat, _ weight: Font.Weight = .regular) -> Font {
+        .system(size: size, weight: weight, design: .rounded)
     }
 }
 
@@ -62,9 +75,10 @@ enum AssistantState: Equatable {
 
     var color: Color {
         switch self {
-        case .idle, .listening: return Theme.cyan
-        case .transcribing, .thinking: return Theme.amber
-        case .speaking: return Theme.ice
+        case .idle: return Theme.ocean
+        case .listening: return Theme.cyan
+        case .transcribing, .thinking: return Theme.violet
+        case .speaking: return Theme.land
         case .offline, .error: return Theme.red
         }
     }
