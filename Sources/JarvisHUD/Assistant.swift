@@ -177,6 +177,7 @@ final class Assistant: ObservableObject {
         guard !text.isEmpty else { return }
         replyTask?.cancel()
         speaker.stop()
+        if handleAppCommand(text) { return }
         if handleModeCommand(text) { return }
         if handleMemoryCommand(text) { return }
 
@@ -253,6 +254,28 @@ final class Assistant: ObservableObject {
 
     /// Commandes vocales traitées sur le Mac, sans passer par un modèle :
     /// « passe en mode ChatGPT », « active le cloud », « repasse en local », « coupe ChatGPT »…
+    /// « Ouvre Safari », « lance le Terminal »… : traité ici, sans modèle.
+    private func handleAppCommand(_ text: String) -> Bool {
+        guard let name = AppLauncher.requestedName(in: text) else { return false }
+        let reply: String
+        if let app = AppLauncher.find(name) {
+            AppLauncher.open(app)
+            reply = "J'ouvre \(app.name)."
+        } else {
+            reply = "Je ne trouve pas d'application qui s'appelle \(name) sur ton Mac."
+        }
+        journal.append(Entry(role: .user, text: text))
+        journal.append(Entry(role: .jarvis, text: reply))
+        subtitle = reply
+        state = .thinking
+        speaker.enqueue(reply)
+        Task {
+            await speaker.waitUntilIdle()
+            if state == .thinking || state == .speaking { state = .idle; level = 0; smile() }
+        }
+        return true
+    }
+
     /// « Retiens que… », « oublie tout » : traité ici, sans modèle.
     private func handleMemoryCommand(_ text: String) -> Bool {
         guard let command = Memory.command(in: text) else { return false }

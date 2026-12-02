@@ -41,6 +41,23 @@ enum JarvisMain {
             }
             dispatchMain()
         }
+        if let i = args.firstIndex(of: "--ouvrir"), i + 1 < args.count {
+            // Ouvre vraiment l'application demandée, comme le ferait la commande vocale.
+            if let name = AppLauncher.requestedName(in: args[i + 1]), let app = AppLauncher.find(name) {
+                AppLauncher.open(app); print("J'ouvre \(app.name)."); sleep(2)
+            } else { print("Introuvable") }
+            return
+        }
+        if args.contains("--test-apps") {
+            let apps = AppLauncher.installedApps()
+            print("\(Set(apps.map { $0.url }).count) applications trouvées")
+            for phrase in args.drop(while: { $0 != "--test-apps" }).dropFirst() {
+                guard let name = AppLauncher.requestedName(in: phrase) else { print("—                    ← \(phrase)"); continue }
+                let app = AppLauncher.find(name, in: apps)
+                print("\((app.map { "OUVRE " + $0.name } ?? "INTROUVABLE « \(name) »").padding(toLength: 22, withPad: " ", startingAt: 0)) ← \(phrase)")
+            }
+            return
+        }
         if args.contains("--test-claquements") {
             // Rejoue des enregistrements dans le vrai détecteur de claquements de l'app.
             for path in args.drop(while: { $0 != "--test-claquements" }).dropFirst() {
